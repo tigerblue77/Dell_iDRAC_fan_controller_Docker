@@ -138,8 +138,7 @@ function test_the_workflow_run_trigger_zizmor_is_told_to_ignore_still_deserves_i
 # line they sit on, with the ref of a "uses:" left out so that a version bump of
 # the action does not fail it. A rule list that grows, an ignore moved to another
 # line, a third ignore or a different rule all differ from it. Removing one is
-# the one change that is meant to edit this case too. Neither is expected to go :
-# the release action's was weighed and kept (#535)
+# the one change that is meant to edit this case too
 function test_the_inline_zizmor_ignores_are_exactly_the_two_expected_ones() {
   local -r WORKFLOW_DIRECTORY="$REPO_ROOT/.github/workflows"
   if [ ! -d "$WORKFLOW_DIRECTORY" ]; then
