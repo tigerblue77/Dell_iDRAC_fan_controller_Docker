@@ -334,6 +334,9 @@ CONSECUTIVE_IPMI_FAILURES=0
 # Tracks whether that outage was the server actually being powered off, as opposed to an iDRAC we
 # could not reach. Only the first can have changed the CPUs, and only it may open the removal window
 IS_TARGET_SERVER_POWERED_OFF=false
+# When the wait for a CPU whose temperature stopped being reported began, as a value of SECONDS, or empty
+# when no such wait is under way (issue #569). See UNREADABLE_CPU_GRACE_PERIOD_IN_SECONDS
+UNREADABLE_CPU_GRACE_STARTED_AT=""
 
 # Start timer in background
 sleep "$CHECK_INTERVAL" &
@@ -647,7 +650,33 @@ while true; do
   # Initialize a variable to store the comments displayed when the fan control profile changed
   COMMENT=" -"
   # Check if any of the detected CPUs is overheating then apply Dell default dynamic fan control profile if true
+  #
+  # Except for a CPU that only stopped being READ, while the others are read and fine : that one is
+  # waited for, with the fan speed last applied kept, for up to UNREADABLE_CPU_GRACE_PERIOD_IN_SECONDS
+  # (issue #569). Only a speed this container applied is kept -- the wait never starts while Dell's
+  # profile is on, which includes the first cycle, before this container has applied anything
+  IS_AN_UNREADABLE_CPU_WAITED_FOR=false
+  IS_ANY_CPU_OVERHEATING=false
   if is_any_CPU_overheating; then
+    IS_ANY_CPU_OVERHEATING=true
+  fi
+  if $IS_ANY_CPU_OVERHEATING; then
+    if ! $IS_DELL_DEFAULT_FAN_CONTROL_PROFILE_APPLIED && are_the_flagged_CPUs_only_unreadable; then
+      if [ -z "$UNREADABLE_CPU_GRACE_STARTED_AT" ]; then
+        UNREADABLE_CPU_GRACE_STARTED_AT=$SECONDS
+        COMMENT=$(build_unreadable_CPU_grace_comment "${OVERHEATING_CPUS_AND_TEMPERATURES[@]}")
+        IS_AN_UNREADABLE_CPU_WAITED_FOR=true
+      elif ! has_the_unreadable_CPU_grace_period_ended "$SECONDS" "$UNREADABLE_CPU_GRACE_STARTED_AT"; then
+        IS_AN_UNREADABLE_CPU_WAITED_FOR=true
+      fi
+    fi
+  fi
+
+  if $IS_AN_UNREADABLE_CPU_WAITED_FOR; then
+    # Nothing is sent : the fans keep the speed the last cycle applied
+    :
+  elif $IS_ANY_CPU_OVERHEATING; then
+    UNREADABLE_CPU_GRACE_STARTED_AT=""
     apply_Dell_default_fan_control_profile
 
     if ! $IS_DELL_DEFAULT_FAN_CONTROL_PROFILE_APPLIED || $IS_FIRST_MONITORING_CYCLE; then
@@ -676,6 +705,13 @@ while true; do
       APPLIED_PROFILE_CLAUSE="interpolated fan control profile applied (${DECIMAL_FAN_SPEED_TO_APPLY}%)"
     else
       apply_user_fan_control_profile
+    fi
+
+    # The CPU that was being waited for answered in time : the wait is over, and the line says so, since
+    # the one that began it announced a fallback that will now not happen
+    if [ -n "$UNREADABLE_CPU_GRACE_STARTED_AT" ]; then
+      UNREADABLE_CPU_GRACE_STARTED_AT=""
+      COMMENT="Every CPU temperature can be read again, $(fan_control_comment_clause "$APPLIED_PROFILE_CLAUSE")."
     fi
 
     # Check if user fan control profile is applied then apply it if not
@@ -793,6 +829,16 @@ while true; do
   # The row is printed and the profile is applied : this cycle is done, which is what the healthcheck
   # reads to tell a running loop from a wedged one (issue #440)
   note_that_this_cycle_completed
+
+  # While a CPU that stopped being read is waited for, it is read again every
+  # UNREADABLE_CPU_RETRY_INTERVAL_IN_SECONDS rather than at the next CHECK_INTERVAL, whatever that is set
+  # to : the timer already running for the full interval is replaced by a short one (issue #569)
+  if [ -n "$UNREADABLE_CPU_GRACE_STARTED_AT" ] && [ "$CHECK_INTERVAL_IN_SECONDS" -gt "$UNREADABLE_CPU_RETRY_INTERVAL_IN_SECONDS" ]; then
+    kill "$SLEEP_PROCESS_PID" 2> /dev/null
+    wait "$SLEEP_PROCESS_PID" 2> /dev/null
+    sleep "$UNREADABLE_CPU_RETRY_INTERVAL_IN_SECONDS" &
+    SLEEP_PROCESS_PID=$!
+  fi
 
   wait $SLEEP_PROCESS_PID
 

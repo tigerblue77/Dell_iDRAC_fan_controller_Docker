@@ -342,3 +342,65 @@ function test_a_threshold_with_a_leading_zero_is_not_read_as_octal() {
   given_the_detected_cpu_temperatures 75
   assert_a_cpu_is_overheating "070°C is 70°C, so a CPU at 75°C is overheating"
 }
+
+# --- Waiting for a CPU that stopped being read (issue #569) ------------------------------------------
+
+function test_a_cpu_that_only_could_not_be_read_beside_a_cool_one_can_be_waited_for() {
+  CPU_TEMPERATURE_THRESHOLD=50
+  given_the_detected_cpu_temperatures 42 "-"
+
+  is_any_CPU_overheating
+  if are_the_flagged_CPUs_only_unreadable; then
+    pass
+  else
+    fail "an unreadable CPU next to one read at 42°C is what the wait is for"
+  fi
+}
+
+function test_a_cpu_that_is_too_hot_is_never_waited_for() {
+  CPU_TEMPERATURE_THRESHOLD=50
+  given_the_detected_cpu_temperatures 81 "-"
+
+  is_any_CPU_overheating
+  if are_the_flagged_CPUs_only_unreadable; then
+    fail "a CPU over the threshold must send the fans back to Dell at once, whatever the other one reads"
+  else
+    pass
+  fi
+}
+
+function test_a_server_on_which_no_cpu_can_be_read_is_never_waited_for() {
+  # Nothing is left to say the machine is fine, which is all the wait rests on
+  CPU_TEMPERATURE_THRESHOLD=50
+  given_the_detected_cpu_temperatures "-" ""
+
+  is_any_CPU_overheating
+  if are_the_flagged_CPUs_only_unreadable; then
+    fail "with no CPU read at all, the fans must go back to Dell at once"
+  else
+    pass
+  fi
+}
+
+function test_the_wait_for_an_unreadable_cpu_lasts_thirty_seconds() {
+  # SECONDS values, taken as arguments so the test says what time it is
+  if has_the_unreadable_CPU_grace_period_ended 129 100; then
+    fail "29 seconds into the wait, it is not over"
+  else
+    pass
+  fi
+  if has_the_unreadable_CPU_grace_period_ended 130 100; then
+    pass
+  else
+    fail "30 seconds into the wait, the fans go back to Dell"
+  fi
+}
+
+function test_the_comment_opening_a_wait_names_every_unreadable_cpu() {
+  local COMMENT
+  COMMENT=$(build_unreadable_CPU_grace_comment "CPU 2" "-")
+  assert_equals "CPU 2 temperature could not be read, fan speed kept and the reading retried every 2s, Dell default dynamic fan control profile applied if it is still unreadable after 30s" "$COMMENT"
+
+  COMMENT=$(build_unreadable_CPU_grace_comment "CPU 2" "-" "CPU 3" "")
+  assert_contains "$COMMENT" "CPU 2 and CPU 3 temperatures could not be read," "plural for two CPUs"
+}

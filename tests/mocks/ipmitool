@@ -42,6 +42,11 @@
 #                                            controller can be made to see the
 #                                            temperatures change between two cycles
 #   MOCK_IPMITOOL_SDR_SWITCH_AFTER_CALLS     when to switch (default 1)
+#   MOCK_IPMITOOL_SDR_THIRD_OUTPUT           readings returned once more calls than
+#                                            MOCK_IPMITOOL_SDR_SECOND_SWITCH_AFTER_CALLS
+#                                            have been made, so that a change can be
+#                                            seen to come and then to go again
+#   MOCK_IPMITOOL_SDR_SECOND_SWITCH_AFTER_CALLS  when to switch to it (default 2)
 #   MOCK_IPMITOOL_POWER_STATUS     stdout of "ipmitool chassis power status"
 #   MOCK_IPMITOOL_POWER_STATUS_SEQUENCE      power states returned one per call,
 #                                            the last one repeating, so that a
@@ -146,6 +151,9 @@ case "$SUB_COMMAND" in
       SDR_CALL_NUMBER=$(grep -c ' sdr ' "$MOCK_IPMITOOL_CALL_LOG")
       if [ "$SDR_CALL_NUMBER" -gt "${MOCK_IPMITOOL_SDR_SWITCH_AFTER_CALLS:-1}" ]; then
         SDR_OUTPUT="$MOCK_IPMITOOL_SDR_SECOND_OUTPUT"
+      fi
+      if [ -n "${MOCK_IPMITOOL_SDR_THIRD_OUTPUT:-}" ] && [ "$SDR_CALL_NUMBER" -gt "${MOCK_IPMITOOL_SDR_SECOND_SWITCH_AFTER_CALLS:-2}" ]; then
+        SDR_OUTPUT="$MOCK_IPMITOOL_SDR_THIRD_OUTPUT"
       fi
     fi
 
