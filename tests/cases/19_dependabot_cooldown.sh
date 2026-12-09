@@ -21,8 +21,8 @@
 # deliberately left on the default, an official base image whose freshness
 # matters more than the delay being the case it was written for. There is none :
 # the base image of the Dockerfile is not tracked by Dependabot at all,
-# base_image_refresh.yml checks it every night and rebuilds from the last
-# release tag when it moved.
+# nightly_release.yml checks it every night and releases the next version when
+# it moved.
 #
 # GitHub's own check of .github/dependabot.yml runs on a pull request that
 # changes it, but what each ecosystem then does with the file shows only after

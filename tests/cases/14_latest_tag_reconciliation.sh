@@ -286,7 +286,7 @@ function test_a_latest_ahead_of_every_published_version_is_not_dragged_backwards
   # is on v1.76 and no v1.76 resolves any more. Pointing it at the highest
   # version that still does would hand every user of "latest" an OLDER image
   # than the one they already have, which is the single thing this script must
-  # never do. "Base image refresh" refuses the same situation
+  # never do
   setup_reconciliation_sandbox "v1.74 v1.75" \
     "docker.io/owner/image:v1.74	v1.74" \
     "docker.io/owner/image:v1.75	v1.75" \

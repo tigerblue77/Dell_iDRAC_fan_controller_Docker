@@ -165,13 +165,11 @@ for REGISTRY in "${REGISTRIES[@]}"; do
   # was deleted from under us, or something was published by hand. Pointing it
   # at the highest version still published would move "latest" BACKWARDS, and
   # handing users an older image than the one they already have is the one thing
-  # no workflow here may ever do. "Base image refresh" refuses the same
-  # situation for the same reason.
+  # no workflow here may ever do.
   #
-  # It warns where that workflow errors, and the difference is deliberate : that
-  # one is a maintenance run with nothing to withhold, this one stands behind a
-  # release whose image did go out. Someone still has to look - a state nothing
-  # here produced does not repair itself - but not at the cost of a red release
+  # It warns rather than errors, deliberately : this stands behind a release
+  # whose image did go out. Someone still has to look - a state nothing here
+  # produced does not repair itself - but not at the cost of a red release
   if [ -n "$CURRENT_VERSION" ] && [ "$CURRENT_VERSION" != "$HIGHEST_PUBLISHED" ] &&
     [ "$(printf '%s\n%s\n' "$CURRENT_VERSION" "$HIGHEST_PUBLISHED" | sort -V | tail -n 1)" = "$CURRENT_VERSION" ]; then
     printf '::warning::"%s" on %s is on %s, ahead of the highest version published there (%s). Refusing to move it backwards\n' \

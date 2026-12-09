@@ -1,0 +1,351 @@
+# SPDX-FileCopyrightText: 2020-2026 Tigerblue77 and the Dell iDRAC fan controller Docker image contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+name: Nightly release
+
+# Ubuntu keeps publishing fixes, into its packages every day and into the
+# ubuntu:latest base image less often, and nothing rebuilds the published image
+# between two releases : "Docker image CI" only runs on a version tag. Once a
+# night this workflow asks the published "latest" image two questions, whether
+# the base it was built on has moved and whether any package inside it has an
+# update, and when either answer is yes it releases the next minor version from
+# master : a version tag, a GitHub release listing what changed underneath, and
+# the image on Docker Hub and GHCR, all three through "Docker image CI".
+#
+# A whole release and not a republished "latest" : a user pinned to a version
+# tag gets the fixes too, by moving to the next one, and every image that is
+# published carries a version that names its source.
+#
+# From master, so a release made here also ships whatever was merged since the
+# last one. A night with updates and nothing merged releases the same source as
+# the previous version, on fresher packages.
+#
+# Once a night at most, by construction : one scheduled run per day, and a
+# second run on the same night finds the image it released already current.
+#
+# /!\ Like every scheduled workflow, this one only runs once it is on the
+# default branch. GitHub also disables scheduled workflows in a public
+# repository after 60 days without activity, they then have to be re-enabled by
+# hand from the Actions tab
+
+on:
+  schedule:
+    # 00:00 UTC, so 01:00 in Paris in winter and 02:00 in summer : cron is UTC
+    # here and does not follow daylight saving. The small hours locally either
+    # way, and a failure lands in the morning's notifications.
+    # GitHub runs the queue late when it is loaded, and the load peaks on the
+    # hour ; a nightly release does not care whether it starts at 00:00 or 00:30
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two overlapping runs would both take the same next version number
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check whether the published image is out of date
+    runs-on: ubuntu-latest
+    # The workflow_dispatch dropdown offers every branch, and a release is cut
+    # from the default branch only
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # The retry ladder on the base image digest sleeps 60s then 300s before its
+    # last attempt, so six minutes of it are spent waiting on purpose ; pulling
+    # the image and refreshing its package lists takes about one more. Fifteen
+    # leaves room for both and still bounds a wedged job
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Reading the published image back, see the login step below
+      packages: read
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+      sha: ${{ steps.source.outputs.sha }}
+      base-image: ${{ steps.base.outputs.image }}
+      base-digest: ${{ steps.base.outputs.digest }}
+      published-base-digest: ${{ steps.compare.outputs.published }}
+      published-version: ${{ steps.compare.outputs.version }}
+      packages: ${{ steps.packages.outputs.list }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Nothing below reaches the remote through git, the registries are
+          # reached with their own login
+          persist-credentials: false
+
+      # Recorded so that the release job tags exactly the commit this job
+      # looked at, and not whatever master has become by the time it starts
+      - name: Record the commit being checked
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Calculate final Docker image name
+        id: image-name
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="${{ github.repository }}"
+          FINAL_NAME="${IMAGE_NAME/_Docker/}"
+          # docker/metadata-action lowercases it on the publishing side, this
+          # one is read back from a registry so it has to be lowercased here
+          echo "value=${FINAL_NAME,,}" >> "$GITHUB_OUTPUT"
+
+      # The package is public, so the reads below would work unauthenticated.
+      # Logging in anyway : this job fails the run rather than assume anything,
+      # so a read that only works while the package stays public is a daily
+      # failure waiting for the day someone flips its visibility
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve the digest the base image currently points to
+        id: base
+        run: |
+          set -euo pipefail
+          # The FROM line is "FROM ${BASE_IMAGE}" and the reference lives on the
+          # ARG above it, so the name has to be followed there. A base already
+          # pinned by digest never moves, and only the packages can then call
+          # for a release
+          BASE_IMAGE="$(awk '
+            toupper($1) == "ARG" {
+              eq = index($2, "=")
+              if (eq > 1) default_of[substr($2, 1, eq - 1)] = substr($2, eq + 1)
+            }
+            toupper($1) == "FROM" {
+              ref = $2
+              if (ref ~ /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/) {
+                name = ref
+                gsub(/^\$\{?|\}$/, "", name)
+                ref = default_of[name]
+              }
+              print ref
+              exit
+            }' Dockerfile)"
+          if [ -z "$BASE_IMAGE" ]; then
+            echo "::error::Could not work out the base image from the Dockerfile"
+            exit 1
+          fi
+          # Same ladder as "Docker image CI" uses on this exact call : the base
+          # lives on Docker Hub, which answers 429 once the pull quota of the
+          # window is spent
+          for DELAY in 60 300 0; do
+            if DIGEST="$(docker buildx imagetools inspect "$BASE_IMAGE" --format '{{json .Manifest}}' | jq -r '.digest')"; then
+              echo "image=$BASE_IMAGE" >> "$GITHUB_OUTPUT"
+              echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$DELAY" -gt 0 ]; then
+              echo "::warning::Could not resolve $BASE_IMAGE, retrying in ${DELAY}s"
+              sleep "$DELAY"
+            fi
+          done
+          echo "::error::Could not resolve the digest of $BASE_IMAGE"
+          exit 1
+
+      # The name reaches the script through its environment rather than being
+      # written into it as an expression, here and in the steps below, so that
+      # what a previous step produced is only ever data to the shell
+      - name: Read the base and the version of the published image
+        id: compare
+        env:
+          IMAGE_NAME: ${{ steps.image-name.outputs.value }}
+        run: |
+          set -euo pipefail
+          # Read from GHCR rather than Docker Hub : anonymous Docker Hub
+          # requests are rate limited per IP, and the runners share theirs.
+          # "Docker image CI" records the base digest and the version as labels,
+          # which is what makes this comparison possible without keeping state
+          # anywhere else
+          IMAGE="ghcr.io/$IMAGE_NAME:latest"
+          ERRORS="$RUNNER_TEMP/imagetools-error.txt"
+
+          if CONFIG="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' 2>"$ERRORS")"; then
+            PUBLISHED="$(printf '%s' "$CONFIG" \
+              | jq -r 'if has("config") then [.] else [.[]] end
+                       | map(.config.Labels["org.opencontainers.image.base.digest"] // empty)
+                       | first // ""')"
+            VERSION="$(printf '%s' "$CONFIG" \
+              | jq -r 'if has("config") then [.] else [.[]] end
+                       | map(.config.Labels["org.opencontainers.image.version"] // empty)
+                       | first // ""')"
+          else
+            # Credentials, rate limit, registry outage, or nothing published at
+            # all : none of these are an answer to "is it out of date ?". Treating
+            # an unreadable image as out of date is what would turn this workflow
+            # into a new release every night, green run after green run, with
+            # nobody noticing
+            echo "::error::Could not read $IMAGE, giving up rather than assuming it is out of date"
+            cat "$ERRORS"
+            exit 1
+          fi
+          echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Asked of the image users actually pull, not of a fresh build : the
+      # question is whether what they run is behind. Every package is covered,
+      # the base image's own included, and the answer is what apt would install
+      # today. Only amd64 is asked : both architectures are built from the same
+      # archive on the same night, and an update published for one alone is
+      # picked up by the next release either way
+      - name: List the packages of the published image that have an update
+        id: packages
+        env:
+          IMAGE_NAME: ${{ steps.image-name.outputs.value }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/$IMAGE_NAME:latest"
+          LISTING="$RUNNER_TEMP/upgradable.txt"
+          # The image drops its package lists, so they are fetched again first.
+          # A failure here fails the run for the same reason as above : an
+          # archive that does not answer is not an image with nothing to update
+          docker run --rm --pull always --platform linux/amd64 --entrypoint /bin/sh "$IMAGE" \
+            -c 'apt-get update -qq > /dev/null && apt list --upgradable 2> /dev/null' > "$LISTING"
+          # "name/suite new-version arch [upgradable from: old-version]", after
+          # a "Listing..." header that carries no "/"
+          PACKAGES="$(awk -F '[ /]' '/\[upgradable from: / {
+              old = $NF
+              sub(/\]$/, "", old)
+              printf "| `%s` | `%s` | `%s` |\n", $1, old, $3
+            }' "$LISTING")"
+          COUNT=0
+          if [ -n "$PACKAGES" ]; then
+            COUNT="$(printf '%s\n' "$PACKAGES" | wc -l)"
+          fi
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          {
+            echo "list<<END_OF_PACKAGE_LIST"
+            printf '%s\n' "$PACKAGES"
+            echo "END_OF_PACKAGE_LIST"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to release
+        id: decide
+        env:
+          BASE_IMAGE: ${{ steps.base.outputs.image }}
+          CURRENT: ${{ steps.base.outputs.digest }}
+          PUBLISHED: ${{ steps.compare.outputs.published }}
+          VERSION: ${{ steps.compare.outputs.version }}
+          COUNT: ${{ steps.packages.outputs.count }}
+          PACKAGES: ${{ steps.packages.outputs.list }}
+        run: |
+          set -euo pipefail
+          RELEASE=false
+          if [ "$PUBLISHED" != "$CURRENT" ] || [ "$COUNT" -gt 0 ]; then
+            RELEASE=true
+          fi
+          if [ -z "$PUBLISHED" ]; then
+            # Expected only against an image published before the label
+            # existed. Twice in a row means "Docker image CI" is not recording
+            # it, and every night releases
+            echo "::warning::No base digest recorded on the published image, releasing to record it"
+          fi
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "Published \`latest\` : \`${VERSION:-unrecorded version}\`"
+            echo
+            echo "| | Digest of \`$BASE_IMAGE\` |"
+            echo "|---|---|"
+            echo "| Published image was built on | \`${PUBLISHED:-none recorded}\` |"
+            echo "| Base image now points to | \`$CURRENT\` |"
+            echo
+            echo "$COUNT package(s) with an update in the published image."
+            if [ "$COUNT" -gt 0 ]; then
+              echo
+              echo "| Package | Published | Available |"
+              echo "|---|---|---|"
+              printf '%s\n' "$PACKAGES"
+            fi
+            echo
+            if [ "$RELEASE" = true ]; then
+              echo "Releasing the next minor version from master."
+            else
+              echo "Up to date, nothing to do."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Tag the next minor version and start its release
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # The version tag and the draft of its release note
+      contents: write
+      # Starting "Docker image CI" : a tag created with this job's token starts
+      # no workflow, a workflow_dispatch event is the exception GitHub makes
+      actions: write
+    steps:
+      - name: Checkout the commit that was checked
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          # The version tags, which the next number is worked out from
+          fetch-depth: 0
+          # The tag, the release and the dispatch go through the API, with the
+          # token handed to that step by name
+          persist-credentials: false
+
+      # "Docker image CI" runs it again before publishing anything. Run here as
+      # well so that a master that fails it costs no version number : a tag
+      # whose build stops at the suite is a version that exists in git and on
+      # no registry, and the next night would take one more
+      - name: Run the test suite
+        run: ./tests/run_tests.sh --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Work out the next version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(git tag --list | .github/next_release_version.sh)"
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # A draft, written before "Docker image CI" runs : its release note step
+      # finds the draft of the tag, keeps this text and appends the changelog
+      # it generates below it, then publishes it. That is the path a note
+      # drafted by hand takes, see .github/release_note_already_exists.sh
+      - name: Tag it, draft its release note and start its release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.value }}
+          SHA: ${{ needs.check.outputs.sha }}
+          BASE_IMAGE: ${{ needs.check.outputs.base-image }}
+          BASE_DIGEST: ${{ needs.check.outputs.base-digest }}
+          PUBLISHED_BASE_DIGEST: ${{ needs.check.outputs.published-base-digest }}
+          PUBLISHED_VERSION: ${{ needs.check.outputs.published-version }}
+          PACKAGES: ${{ needs.check.outputs.packages }}
+        run: |
+          set -euo pipefail
+          BODY_FILE="$RUNNER_TEMP/release-note.md"
+          {
+            echo "Released automatically : what \`${PUBLISHED_VERSION:-the previous version}\` was built on has updates."
+            if [ "$PUBLISHED_BASE_DIGEST" != "$BASE_DIGEST" ]; then
+              echo
+              echo "The base image \`$BASE_IMAGE\` moved to \`$BASE_DIGEST\`."
+            fi
+            if [ -n "$PACKAGES" ]; then
+              echo
+              echo "| Package | Was | Now |"
+              echo "|---|---|---|"
+              printf '%s\n' "$PACKAGES"
+            fi
+          } > "$BODY_FILE"
+
+          # Fails if the tag already exists, which is what is wanted : a version
+          # number is never moved onto another commit
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$VERSION" -f sha="$SHA" > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$VERSION" -f name="$VERSION" -F draft=true \
+            -F body=@"$BODY_FILE" > /dev/null
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/build_and_publish_docker_image.yml/dispatches" \
+            -f ref="$VERSION"
+          echo "Tagged $VERSION on $SHA and started \"Docker image CI\" on it" >> "$GITHUB_STEP_SUMMARY"

@@ -37,7 +37,7 @@ LABEL org.opencontainers.image.documentation="https://github.com/tigerblue77/Del
 # have to be changed together
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
-# The three commands are one RUN because the layer, not the filesystem, is what gets pulled : deleting
+# The commands are one RUN because the layer, not the filesystem, is what gets pulled : deleting
 # /var/lib/apt/lists from a later layer would hide the package lists without making this one any
 # smaller, and they would still be transferred. Merged, they are never committed in the first place.
 # lm-sensors is used to read the CPUs' own "high" temperature, which is the default CPU_TEMPERATURE_THRESHOLD
@@ -55,7 +55,13 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # That openipmi chain is where full perl came from before #374 named it - libsnmp depends on libperl - so
 # it is the one thing worth checking twice here : perl stays because libio-socket-ssl-perl depends on it
 # outright and because it is named, not because somebody's recommends still supplies it
+# The upgrade brings every package the base image carries up to what the archive serves today. Canonical
+# republishes the base image every few weeks, and the archive takes fixes every day : without it an image
+# built between two base images ships whatever the older one froze. It only ever upgrades, it installs
+# nothing new and removes nothing, so the four packages named below stay the whole of what is added. Non
+# interactive, so that a package asking a configuration question takes its default instead of failing
 RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
  && apt-get install --no-install-recommends ipmitool lm-sensors perl libio-socket-ssl-perl -y \
  && rm -rf /var/lib/apt/lists/*
 
