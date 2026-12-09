@@ -125,10 +125,11 @@ function test_the_comment_closing_a_fallback_is_written_in_the_singular_on_a_sin
   assert_not_contains "$OUTPUT" "All CPU temperatures" "a server with one CPU has nothing to write in the plural"
 }
 
-function test_the_controller_explains_a_fallback_caused_by_a_sensor_that_dropped_out() {
-  # The real-world case behind the fallback comment : the server is fine, one
-  # sensor simply stopped answering mid-run. The fans ramp up either way, so the
-  # log line is the only thing telling the user which of the two happened
+function test_a_sensor_that_dropped_out_is_waited_for_before_the_fans_go_back_to_dell() {
+  # The real-world case behind issue #569 : the server is fine, one sensor simply stopped answering
+  # mid-run, for about fifteen seconds on the R730xd it was reported on. Handing the fans to Dell on the
+  # first missed reading made the room hear it for nothing, so the speed already applied is kept and
+  # the CPU is waited for. The comment is the only thing telling the user why nothing changed
   simulate_server "PowerEdge R730xd" --cpus 2 --cpu-temperatures "42 44"
   export MOCK_IPMITOOL_SDR_SECOND_OUTPUT
   MOCK_IPMITOOL_SDR_SECOND_OUTPUT=$(make_sdr_output --cpus 2 --cpu2-disabled --cpu-temperatures "42")
@@ -136,14 +137,49 @@ function test_the_controller_explains_a_fallback_caused_by_a_sensor_that_dropped
 
   local -r OUTPUT=$(run_controller "could not be read")
 
-  assert_contains "$OUTPUT" "CPU 2 temperature could not be read, Dell default dynamic fan control profile applied for safety"
+  assert_contains "$OUTPUT" "CPU 2 temperature could not be read, fan speed kept and the reading retried every 2s, Dell default dynamic fan control profile applied if it is still unreadable after 30s"
   assert_not_contains "$OUTPUT" "CPU 2 temperature is too high" \
     "a sensor that stopped answering is not an overheating CPU"
-  if [ "$(count_ipmitool_calls_matching "raw 0x30 0x30 0x01 0x01")" -ge 1 ]; then
-    pass
-  else
-    fail "the controller must still hand the fans back to Dell on an unreadable reading"
-  fi
+  # Read from the row rather than counted from the commands sent : stopping the container at the end of
+  # the test hands the fans back to Dell, which is a Dell command no cycle sent
+  assert_matches "$OUTPUT" "User static fan control profile \\(5%\\)[[:space:]]+Enabled[[:space:]]+CPU 2 temperature could not be read" \
+    "the row announcing the wait must still carry the speed this container applied"
+}
+
+function test_an_unreadable_cpu_is_read_again_well_before_a_long_check_interval() {
+  # Whoever lengthened CHECK_INTERVAL to spare their iDRAC still wants a CPU that stopped answering
+  # looked at again quickly. The sleep mock ignores the duration it is given, so what is checked is the
+  # duration the controller ASKED for once the CPU dropped out
+  simulate_server "PowerEdge R730xd" --cpus 2 --cpu-temperatures "42 44"
+  export CHECK_INTERVAL=60
+  export MOCK_SLEEP_CALL_LOG="$TEST_TEMPORARY_DIRECTORY/sleep_calls"
+  export MOCK_IPMITOOL_SDR_SECOND_OUTPUT
+  MOCK_IPMITOOL_SDR_SECOND_OUTPUT=$(make_sdr_output --cpus 2 --cpu2-disabled --cpu-temperatures "42")
+  export MOCK_IPMITOOL_SDR_SWITCH_AFTER_CALLS=1
+  export MOCK_IPMITOOL_SDR_THIRD_OUTPUT
+  MOCK_IPMITOOL_SDR_THIRD_OUTPUT=$(make_sdr_output --cpus 2 --cpu-temperatures "42 45")
+  export MOCK_IPMITOOL_SDR_SECOND_SWITCH_AFTER_CALLS=2
+
+  local -r OUTPUT=$(run_controller "can be read again")
+  local -r RETRY_SLEEPS=$(grep -cx "2" "$MOCK_SLEEP_CALL_LOG")
+
+  assert_equals "1" "$RETRY_SLEEPS" "one retry, two seconds after the dropout, the CPU answering on it"
+  assert_contains "$OUTPUT" "Every CPU temperature can be read again, user's fan control profile applied."
+  assert_not_contains "$OUTPUT" "could not be read, Dell default dynamic fan control profile applied for safety" \
+    "a CPU that answered within the wait never sends the fans back to Dell"
+}
+
+function test_a_hot_cpu_beside_an_unreadable_one_is_not_waited_for() {
+  # The wait rests on every CPU that can be read being fine. One that is too hot ends it before it begins
+  simulate_server "PowerEdge R730xd" --cpus 2 --cpu-temperatures "42 44"
+  export MOCK_IPMITOOL_SDR_SECOND_OUTPUT
+  MOCK_IPMITOOL_SDR_SECOND_OUTPUT=$(make_sdr_output --cpus 2 --cpu2-disabled --cpu-temperatures "81")
+  export MOCK_IPMITOOL_SDR_SWITCH_AFTER_CALLS=1
+
+  local -r OUTPUT=$(run_controller "too high")
+
+  assert_contains "$OUTPUT" "CPU 1 temperature is too high and CPU 2 temperature could not be read, Dell default dynamic fan control profile applied for safety"
+  assert_not_contains "$OUTPUT" "fan speed kept"
 }
 
 function test_the_controller_reports_both_cpus_when_they_are_overheating_together() {
@@ -651,7 +687,7 @@ function test_a_server_that_refuses_fan_control_is_not_told_it_was_handed_anythi
 
   assert_contains "$OUTPUT" "Container stopped (this server refused fan control" \
     "the exit line must say what actually happened"
-  assert_not_contains "$OUTPUT" "Dell default dynamic fan control profile applied for safety" \
+  assert_not_contains "$OUTPUT" "could not be read, Dell default dynamic fan control profile applied for safety" \
     "nothing was applied for safety, and claiming it is the one lie that matters here"
   assert_equals "0" "$(count_ipmitool_calls_matching "raw 0x30 0x30 0x01 0x01")" \
     "there is nothing to hand back"

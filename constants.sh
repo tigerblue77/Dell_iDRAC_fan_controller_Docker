@@ -110,6 +110,24 @@ readonly MINIMUM_CPU_COLUMN_CONTENT_WIDTH=5
 # slow to become readable after POST, and monitoring one heat source less until it shows up again
 readonly CPU_REMOVAL_CONFIRMING_READINGS=5
 
+# How long a CPU whose temperature stops being reported mid-run is waited for before the fans are handed
+# back to Dell, and how often it is read again meanwhile (issue #569). An iDRAC can drop one sensor for a
+# few seconds on a server that is otherwise fine -- an R730xd lost CPU 2 for about 15 seconds while CPU 1
+# read 38°C -- and handing the fans to Dell on the first missed reading made the whole room hear it.
+#
+# Only a CPU that cannot be READ is waited for, and only while every CPU that can be read is at or under
+# the threshold : a CPU that is too hot, or a server where no CPU can be read at all, still hands the
+# fans back on the spot. The wait keeps the fan speed last applied rather than computing a new one from
+# fewer CPUs. 30 seconds covers the outage that was reported with room to spare ; 15 would have handed
+# the fans back exactly when the sensor returned.
+#
+# The retry is independent of CHECK_INTERVAL on purpose : whoever set a long interval to spare their
+# iDRAC still wants an unreadable CPU looked at again quickly, and is no less exposed by it. These are
+# not parameters -- the behaviour they replace was not one either, and an unreadable CPU is not something
+# anyone should have to tune
+readonly UNREADABLE_CPU_GRACE_PERIOD_IN_SECONDS=30
+readonly UNREADABLE_CPU_RETRY_INTERVAL_IN_SECONDS=2
+
 # Widths of the two right-hand columns of the temperatures table. The header and the rows are both laid out
 # from these, rather than each repeating a literal of its own, which is how the profile column came to
 # reserve less in the header than the rows were printing into it.

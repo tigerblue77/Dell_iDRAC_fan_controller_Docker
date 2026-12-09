@@ -3107,6 +3107,68 @@ function is_any_CPU_overheating() {
   (( ${#OVERHEATING_CPUS_AND_TEMPERATURES[@]} > 0 ))
 }
 
+# Whether what is_any_CPU_overheating() just flagged can be waited out rather than acted on at once : every
+# CPU it flagged was flagged for a reading that could not be used, none for being too hot, the threshold
+# itself is usable, and at least one CPU was read. Reads OVERHEATING_CPUS_AND_TEMPERATURES, which
+# is_any_CPU_overheating() fills, and DETECTED_CPU_TEMPERATURES, so it is only meaningful right after it.
+#
+# A server on which no CPU at all can be read is never waited out : there is nothing left to say the
+# machine is fine, which is the only thing the wait relies on (issue #569)
+# Usage : are_the_flagged_CPUs_only_unreadable
+# Returns : 0 if the flagged CPUs can be waited for, 1 if the fans must go back to Dell now
+function are_the_flagged_CPUs_only_unreadable() {
+  is_temperature_reading_valid "$CPU_TEMPERATURE_THRESHOLD" || return 1
+  (( ${#OVERHEATING_CPUS_AND_TEMPERATURES[@]} > 0 )) || return 1
+
+  local INDEX
+  for ((INDEX = 1; INDEX < ${#OVERHEATING_CPUS_AND_TEMPERATURES[@]}; INDEX += 2)); do
+    if is_temperature_reading_valid "${OVERHEATING_CPUS_AND_TEMPERATURES[INDEX]}"; then
+      return 1
+    fi
+  done
+
+  local CPU_TEMPERATURE
+  for CPU_TEMPERATURE in "${DETECTED_CPU_TEMPERATURES[@]}"; do
+    if is_temperature_reading_valid "$CPU_TEMPERATURE"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Whether the wait for an unreadable CPU, begun at STARTED_AT, is over at NOW. Both are values of bash's
+# SECONDS, which counts from the shell's start and does not move with the wall clock, so an NTP step
+# during the wait can neither cut it short nor stretch it. Taken as arguments rather than read here, so
+# that a test can say what time it is
+# Usage : has_the_unreadable_CPU_grace_period_ended $NOW $STARTED_AT
+# Returns : 0 once UNREADABLE_CPU_GRACE_PERIOD_IN_SECONDS have passed, 1 before
+function has_the_unreadable_CPU_grace_period_ended() {
+  local -r NOW="$1"
+  local -r STARTED_AT="$2"
+
+  (( NOW - STARTED_AT >= UNREADABLE_CPU_GRACE_PERIOD_IN_SECONDS ))
+}
+
+# The comment of the cycle on which a wait for an unreadable CPU begins.
+# Usage : build_unreadable_CPU_grace_comment "$LABEL" "$TEMPERATURE" ["$LABEL" "$TEMPERATURE"...]
+# (the pairs is_any_CPU_overheating() collects in OVERHEATING_CPUS_AND_TEMPERATURES)
+function build_unreadable_CPU_grace_comment() {
+  local -a LABELS=()
+  while (( $# >= 2 )); do
+    LABELS+=("$1")
+    shift 2
+  done
+
+  local ENUMERATION
+  ENUMERATION=$(join_with_and "${LABELS[@]}")
+  local SUBJECT="$ENUMERATION temperature could not be read"
+  if (( ${#LABELS[@]} > 1 )); then
+    SUBJECT="$ENUMERATION temperatures could not be read"
+  fi
+
+  echo "$SUBJECT, fan speed kept and the reading retried every ${UNREADABLE_CPU_RETRY_INTERVAL_IN_SECONDS}s, Dell default dynamic fan control profile applied if it is still unreadable after ${UNREADABLE_CPU_GRACE_PERIOD_IN_SECONDS}s"
+}
+
 # The highest reading among every detected CPU, whichever position it is at and however many CPUs the
 # server has -- unlike the two-CPU-only design this feature was first proposed with, this
 # reduces over the whole DETECTED_CPU_TEMPERATURES array, the same one is_any_CPU_overheating() reads,

@@ -10,6 +10,14 @@
 # enough to keep the suite fast but long enough for the monitoring loop to
 # behave like it does in production (the timer really is started in background
 # and really is waited on).
+#
+# MOCK_SLEEP_CALL_LOG, when set, names a file each requested duration is appended
+# to, one per line, so that a test can tell which interval the controller asked
+# for even though it is not the one it gets.
+
+if [ -n "${MOCK_SLEEP_CALL_LOG:-}" ]; then
+  printf '%s\n' "$1" >> "$MOCK_SLEEP_CALL_LOG"
+fi
 
 for REAL_SLEEP in /bin/sleep /usr/bin/sleep; do
   if [ -x "$REAL_SLEEP" ]; then
