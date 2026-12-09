@@ -448,17 +448,21 @@ jobs:
           esac
 
       # zizmor's superfluous-actions audit suggests "gh release create" for this
-      # action, and it is told to leave it alone on the line below : the audit
-      # grades it informational and the action is not a risk in itself. It is
-      # also not only creating a release. It finds the release already there for
-      # the tag, drafts included, and updates it in place, which is how a note
-      # drafted by hand ahead of the tag ends up above the generated changelog,
-      # and "gh release create" does not look for a draft or fold into one.
-      # Replacing it has requirements of its own, written down in #535 : this
-      # gate stays in front of it, and it can only be tried on a tag
+      # action, and it is told to leave it alone on the line below, for good :
+      # replacing it was weighed and turned down (#535). The audit grades it
+      # informational and the action is not a risk in itself -- pinned to a
+      # version tag, kept current by Dependabot behind its cooldown. And it is
+      # not only creating a release. It finds the release already there for the
+      # tag, drafts included, and updates it in place, appending the generated
+      # changelog, which is how a note drafted by hand ahead of the tag ends up
+      # above it ; "gh release create" does neither. A script redoing both would
+      # sit on the one step no pull request can run, so a mistake in it would
+      # first show as a duplicated release or changelog on a real tag. One less
+      # third-party action is not worth that. The gate above stays in front of
+      # it whatever runs here
       - name: Generate release note
         if: steps.release_note.outputs.value == 'true'
-        uses: softprops/action-gh-release@v3 # zizmor: ignore[superfluous-actions] it folds into a draft of the tag, which gh release create does not, see #535
+        uses: softprops/action-gh-release@v3 # zizmor: ignore[superfluous-actions] it folds into a draft of the tag, which gh release create does not ; kept on purpose, see #535
         with:
           generate_release_notes: true
 
