@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 # The two workflows that publish the image are the only ones no pull request
-# ever runs : "Docker image CI" fires on a version tag, "Base image refresh" on
+# ever runs : "Docker image CI" fires on a version tag, "Nightly release" on
 # a schedule. A mistake in either is found at release time, or the morning
-# after, by which point it has already cost a release or a night's rebuild.
+# after, by which point it has already cost a release.
 # This is where they get read anyway.
 
 function test_the_latest_reconciliation_survives_a_failure_above_it() {
@@ -438,10 +438,10 @@ function test_every_publishing_workflow_states_the_project_licence() {
   # metadata-action fills org.opencontainers.image.licenses from GitHub's licence
   # detection, and GitHub reports the plain "AGPL-3.0" for this repository rather
   # than the "-only" the project actually chose. "Docker image CI" has always
-  # overridden it. "Base image refresh" did not -- and it republishes the SAME
-  # "latest" tag, so every night the base moved, the published image quietly
-  # stopped stating the project's own terms and started stating GitHub's guess at
-  # them (issue #493). In a dual-licensed project that is not cosmetic : see
+  # overridden it. The nightly base image refresh did not, while it still
+  # republished the SAME "latest" tag, so every night the base moved, the
+  # published image quietly stopped stating the project's own terms and started
+  # stating GitHub's guess at them (issue #493). In a dual-licensed project that is not cosmetic : see
   # LICENSE, LICENSE-COMMERCIAL.md and what .github/check_sign_off.sh says the
   # licence record is load-bearing for.
   #

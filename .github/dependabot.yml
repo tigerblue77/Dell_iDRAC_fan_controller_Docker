@@ -63,8 +63,8 @@ updates:
     # No entry here is left without one, and leaving it out would not exempt it :
     # an entry with no cooldown block is on Dependabot's three days. The base
     # image of the Dockerfile is not tracked by Dependabot at all,
-    # base_image_refresh.yml checks it every night and rebuilds from the last
-    # release tag when it moved, so the entry that would want an exemption, an
+    # nightly_release.yml checks it every night and releases the next version
+    # when it moved, so the entry that would want an exemption, an
     # official base image whose freshness matters more than the delay, does not
     # exist. If one is ever added, its dependency goes in the cooldown's exclude
     # list, and tests/cases/19_dependabot_cooldown.sh is where an entry that is
