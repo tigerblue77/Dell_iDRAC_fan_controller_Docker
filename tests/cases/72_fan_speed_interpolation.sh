@@ -77,34 +77,113 @@ function test_the_interpolated_speed_does_not_read_a_leading_zero_as_octal() {
   assert_equals "10" "$(compute_interpolated_fan_speed "030")" "030°C is the start point, not octal 24"
 }
 
-# --- print_line_interpolation_chart() ---------------------------------------------------------------
+# --- print_fan_speed_chart() ----------------------------------------------------------------------
 
-function test_the_interpolation_chart_shows_both_ends_of_the_ramp() {
+# The chart with its colour codes taken out, so a case can match the text a reader sees
+function rendered_fan_speed_chart() {
+  local CHART
+  CHART=$(print_fan_speed_chart "$1")
+  local CODE
+  for CODE in 0 31 32 33; do
+    CHART=${CHART//$'\e'"[${CODE}m"/}
+  done
+  echo "$CHART"
+}
+
+function test_the_fan_speed_chart_shows_both_ends_of_the_ramp() {
   given_the_interpolation_parameters 10 50 30 70
 
-  local -r OUTPUT=$(print_line_interpolation_chart)
+  local -r OUTPUT=$(rendered_fan_speed_chart true)
 
-  assert_contains "$OUTPUT" "30°C |  10%" "the start point, at the base speed"
-  assert_contains "$OUTPUT" "70°C |  50%" "the threshold, at the top of the ramp"
+  assert_contains "$OUTPUT" "≤  30°C |  10%" "at and below the start point, the base speed"
+  assert_contains "$OUTPUT" "   70°C |  50%" "the threshold, at the top of the ramp"
+  assert_contains "$OUTPUT" ">  70°C | Dell | handed back to Dell's default profile" "past the threshold, Dell's profile"
 }
 
-function test_the_interpolation_chart_does_not_duplicate_rows_on_a_narrow_range() {
-  # A 1°C range would print the same rounded-down step ten times over if the sample count were not
-  # capped to the range itself : exactly two rows are meaningful here, the two ends
+function test_the_fan_speed_chart_spaces_the_ramp_evenly() {
+  # A 25-degree range in ten rows : the increment rounded down once to 2°C used to print 30, 32 ... 46
+  # and then jump to 55, drawing the last segment twice as steep as the ramp is. Every gap must now be
+  # within one degree of every other
+  given_the_interpolation_parameters 10 60 30 55
+
+  local -r OUTPUT=$(rendered_fan_speed_chart true)
+  local -r TEMPERATURES=$(grep -oE '^(≤| ) +[0-9]+°C' <<<"$OUTPUT" | grep -oE '[0-9]+')
+  local -a ROWS
+  mapfile -t ROWS <<<"$TEMPERATURES"
+
+  assert_equals "10" "${#ROWS[@]}" "ten rows from the start point to the threshold" || return 1
+  assert_equals "30" "${ROWS[0]}"
+  assert_equals "55" "${ROWS[9]}"
+
+  local INDEX GAP SMALLEST_GAP=1000 LARGEST_GAP=0
+  for ((INDEX = 1; INDEX < ${#ROWS[@]}; INDEX++)); do
+    GAP=$((ROWS[INDEX] - ROWS[INDEX - 1]))
+    ((GAP < SMALLEST_GAP)) && SMALLEST_GAP=$GAP
+    ((GAP > LARGEST_GAP)) && LARGEST_GAP=$GAP
+  done
+  assert_equals "1" "$((LARGEST_GAP - SMALLEST_GAP <= 1))" "gaps from $SMALLEST_GAP to $LARGEST_GAP°C"
+}
+
+function test_every_row_of_the_fan_speed_chart_shows_the_speed_the_controller_applies() {
+  given_the_interpolation_parameters 10 60 30 55
+
+  local -r OUTPUT=$(rendered_fan_speed_chart true)
+  local ROW TEMPERATURE SPEED EXPECTED
+  while IFS= read -r ROW; do
+    [[ "$ROW" =~ ^(≤|\ )\ *([0-9]+)°C\ \|\ +([0-9]+)% ]] || continue
+    TEMPERATURE=${BASH_REMATCH[2]}
+    SPEED=${BASH_REMATCH[3]}
+    EXPECTED=$(compute_interpolated_fan_speed "$TEMPERATURE")
+    assert_equals "$EXPECTED" "$SPEED" "the row for ${TEMPERATURE}°C"
+  done <<<"$OUTPUT"
+}
+
+function test_the_fan_speed_chart_does_not_duplicate_rows_on_a_narrow_range() {
+  # A 1°C range would print the same temperature over and over if the row count were not capped to
+  # the range itself : exactly two rows are meaningful here, the two ends, plus the one past them
   given_the_interpolation_parameters 10 50 59 60
 
-  local -r OUTPUT=$(print_line_interpolation_chart)
+  local -r OUTPUT=$(rendered_fan_speed_chart true)
   local -r ROW_COUNT=$(grep -c "°C |" <<<"$OUTPUT")
 
-  assert_equals "2" "$ROW_COUNT"
+  assert_equals "3" "$ROW_COUNT"
 }
 
-function test_the_interpolation_chart_colors_rows_by_how_close_they_are_to_the_threshold() {
+function test_the_fan_speed_chart_without_the_ramp_shows_the_step_at_the_threshold() {
+  given_the_interpolation_parameters 10 "" "" 70
+
+  local -r OUTPUT=$(rendered_fan_speed_chart false)
+  local -r ROW_COUNT=$(grep -c "°C |" <<<"$OUTPUT")
+
+  assert_equals "2" "$ROW_COUNT" "the static speed, then Dell's profile"
+  assert_contains "$OUTPUT" "≤  70°C |  10%"
+  assert_contains "$OUTPUT" ">  70°C | Dell | handed back to Dell's default profile"
+}
+
+function test_the_fan_speed_chart_rows_line_up_with_its_header() {
+  # printf pads by bytes, and "≤" and "°" are several bytes each : counted in characters, the header
+  # and every row must put their first separator in the same column
+  given_the_interpolation_parameters 10 50 30 70
+
+  local -r OUTPUT=$(rendered_fan_speed_chart true)
+  local ROW PREFIX
+  while IFS= read -r ROW; do
+    [[ "$ROW" == *" | "* ]] || continue
+    # Each multibyte character swapped for a one-byte one, so that a byte count is a character count
+    # whatever locale the suite runs under
+    PREFIX=${ROW%% | *}
+    PREFIX=${PREFIX//≤/<}
+    PREFIX=${PREFIX//°/o}
+    assert_equals "7" "${#PREFIX}" "first column of \"$ROW\""
+  done <<<"$OUTPUT"
+}
+
+function test_the_fan_speed_chart_colors_rows_by_how_close_they_are_to_the_threshold() {
   # Same 80/90% split of the range 7Adrian's fork uses : green below 80%, yellow up to 90%, red on
   # the last tenth before the threshold
   given_the_interpolation_parameters 10 50 0 100
 
-  local -r OUTPUT=$(print_line_interpolation_chart)
+  local -r OUTPUT=$(print_fan_speed_chart true)
 
   assert_contains "$OUTPUT" $'\e[32m' "green somewhere below 80% of the range"
   assert_contains "$OUTPUT" $'\e[33m' "yellow somewhere between 80 and 90% of the range"
@@ -188,7 +267,7 @@ function test_line_interpolation_is_disabled_by_default() {
   local -r OUTPUT=$(run_controller)
 
   assert_contains "$OUTPUT" "Fan speed interpolation: Disabled"
-  assert_not_contains "$OUTPUT" "Fan speed interpolation chart" "the chart is only meaningful once the ramp is on"
+  assert_contains "$OUTPUT" "Fan speed by hottest CPU temperature" "the chart shows the step at the threshold even without the ramp"
 }
 
 function test_the_start_temperature_is_not_validated_when_high_fan_speed_is_unset() {
@@ -225,7 +304,7 @@ function test_high_fan_speed_alone_is_enough_to_enable_the_ramp() {
 
   assert_not_contains "$OUTPUT" "Invalid configuration, the container will not start"
   assert_contains "$OUTPUT" "Fan speed interpolation: Enabled"
-  assert_contains "$OUTPUT" "Fan speed interpolation chart"
+  assert_contains "$OUTPUT" "Fan speed by hottest CPU temperature"
 }
 
 function test_a_start_temperature_at_or_above_the_threshold_refuses_to_start() {
