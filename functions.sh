@@ -3237,71 +3237,106 @@ function compute_interpolated_fan_speed() {
   echo $((DECIMAL_FAN_SPEED + FAN_SPEED_RANGE * TEMPERATURE_OFFSET / TEMPERATURE_RANGE))
 }
 
-# Prints, once at startup when the ramp is on, the fan speed compute_interpolated_fan_speed() would
-# apply at up to ten temperatures evenly spaced between CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION
-# and CPU_TEMPERATURE_THRESHOLD -- the shape of the ramp, without doing the arithmetic by hand. Reads
-# the same readonly globals compute_interpolated_fan_speed() does rather than taking parameters : by
-# the time this is called they already are the resolved values, and this has no other caller
+# Prints, once at startup, the fan speed this container applies against the hottest detected CPU
+# temperature, for the values actually configured -- the whole control law and not only its ramp, so
+# that it reads the same way whether HIGH_FAN_SPEED turned the ramp on or not :
 #
-# Ten samples would repeat the same temperature when the two thresholds are only a few degrees apart,
-# since the step between samples is itself rounded down to whole degrees -- capped instead at one
-# sample per degree of range, so a one-degree range prints two distinct rows (the two ends) rather
-# than ten copies of the first
+#   - one row at or below the point where FAN_SPEED stops applying : the start of the ramp when it is
+#     on, CPU_TEMPERATURE_THRESHOLD itself when it is off ;
+#   - with the ramp on, up to nine more rows climbing to CPU_TEMPERATURE_THRESHOLD, each at the speed
+#     compute_interpolated_fan_speed() returns for it ;
+#   - one row above CPU_TEMPERATURE_THRESHOLD, where is_any_CPU_overheating() hands the fans back to
+#     Dell. It carries no bar : that speed is Dell's to choose, and drawing one would invent it.
 #
-# Coloured the same way 7Adrian's fork colours it : green below 80% of the range, yellow up to 90%,
-# red on the last tenth before CPU_TEMPERATURE_THRESHOLD -- a rough visual read of how close a row
-# sits to the point this container hands the fans back to Dell, at a glance rather than by reading
-# the temperature column
+# The ramp's temperatures are each rounded from the exact fraction of the range they stand for, rather
+# than stepped by a whole-degree increment rounded down once : that increment, on a 30-55°C range, went
+# 30, 32 ... 46 and then jumped to 55, drawing the last segment twice as steep as the ramp really is.
+# Capped at one row per degree, so a one-degree range prints its two ends rather than ten copies.
 #
-# Usage : print_line_interpolation_chart
-function print_line_interpolation_chart() {
+# Coloured the same way 7Adrian's fork colours it : green below 80% of the ramp, yellow up to 90%, red
+# on the last tenth before CPU_TEMPERATURE_THRESHOLD and on the row past it. With the ramp off there is
+# no range to take a fraction of, so the row below the threshold is green and the one above it red.
+#
+# The temperature column is padded by hand, a one-character prefix ("<=" printed as "≤", ">" or a space)
+# in front of a fixed-width number : printf pads by bytes, and "≤" and "°" are several bytes each in
+# UTF-8, so a width given to %s would misalign every row that carries one.
+#
+# The colours are named CHART_COLOR_* rather than COLOR_* : tests/run_tests.sh declares the latter
+# readonly in the shell every case runs in, and a "local -r" of a readonly global fails.
+#
+# Reads the same readonly globals compute_interpolated_fan_speed() does : by the time this is called
+# they are the resolved values. Whether the ramp is on is passed rather than read, an unset global
+# expanding to a command that succeeds.
+# Usage : print_fan_speed_chart "$LINE_INTERPOLATION_ENABLED"
+function print_fan_speed_chart() {
+  local -r IS_THE_RAMP_ON="$1"
   local -r CHART_WIDTH=50
-  local -r TEMPERATURE_RANGE=$((CPU_TEMPERATURE_THRESHOLD - CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION))
-  local -r SAMPLE_COUNT=$((TEMPERATURE_RANGE + 1 < 10 ? TEMPERATURE_RANGE + 1 : 10))
-  local -r TEMPERATURE_STEP=$((TEMPERATURE_RANGE / (SAMPLE_COUNT - 1)))
-  local -r GREEN_CEILING=$((CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION + TEMPERATURE_RANGE * 80 / 100))
-  local -r YELLOW_CEILING=$((CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION + TEMPERATURE_RANGE * 90 / 100))
-  local -r COLOR_RESET=$'\e[0m'
+  # Worded so that it does not read as a line of the temperatures table : "°C" followed by "fan control
+  # profile" is what tests/lib/harness.sh, and anyone grepping the log, take for a monitoring cycle
+  local -r DELL_DEFAULT_LABEL="handed back to Dell's default profile"
+  local -r CHART_COLOR_GREEN=$'\e[32m'
+  local -r CHART_COLOR_YELLOW=$'\e[33m'
+  local -r CHART_COLOR_RED=$'\e[31m'
+  local -r CHART_COLOR_RESET=$'\e[0m'
 
-  echo "Fan speed interpolation chart:"
-  printf "%5s | %4s | %s\n" "Temp" "Fan" "Speed"
+  echo "Fan speed by hottest CPU temperature:"
+  printf "%7s | %4s | %s\n" "Temp" "Fan" "Speed"
   local SEPARATOR
-  printf -v SEPARATOR '%*s' $((14 + CHART_WIDTH)) ''
+  printf -v SEPARATOR '%*s' $((7 + 3 + 4 + 3 + CHART_WIDTH + 1)) ''
   echo "${SEPARATOR// /=}"
 
-  local INDEX SAMPLE_CPU_TEMPERATURE SAMPLE_FAN_SPEED BAR_LENGTH EMPTY_LENGTH BAR EMPTY COLOR
-  for ((INDEX = 0; INDEX < SAMPLE_COUNT; INDEX++)); do
-    # The last sample is CPU_TEMPERATURE_THRESHOLD itself rather than start + INDEX * step : integer
-    # rounding of the step would otherwise land short of it
-    if ((INDEX == SAMPLE_COUNT - 1)); then
-      SAMPLE_CPU_TEMPERATURE=$CPU_TEMPERATURE_THRESHOLD
-    else
-      SAMPLE_CPU_TEMPERATURE=$((CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION + INDEX * TEMPERATURE_STEP))
-    fi
-    SAMPLE_FAN_SPEED=$(compute_interpolated_fan_speed "$SAMPLE_CPU_TEMPERATURE")
-    BAR_LENGTH=$((SAMPLE_FAN_SPEED * CHART_WIDTH / 100))
-    EMPTY_LENGTH=$((CHART_WIDTH - BAR_LENGTH))
+  if [ "$IS_THE_RAMP_ON" == "true" ]; then
+    local -r TEMPERATURE_RANGE=$((CPU_TEMPERATURE_THRESHOLD - CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION))
+    local -r SAMPLE_COUNT=$((TEMPERATURE_RANGE + 1 < 10 ? TEMPERATURE_RANGE + 1 : 10))
+    local -r GREEN_CEILING=$((CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION + TEMPERATURE_RANGE * 80 / 100))
+    local -r YELLOW_CEILING=$((CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION + TEMPERATURE_RANGE * 90 / 100))
 
-    if ((SAMPLE_CPU_TEMPERATURE < GREEN_CEILING)); then
-      COLOR=$'\e[32m'
-    elif ((SAMPLE_CPU_TEMPERATURE < YELLOW_CEILING)); then
-      COLOR=$'\e[33m'
-    else
-      COLOR=$'\e[31m'
-    fi
+    print_fan_speed_chart_row "≤" "$CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION" "$DECIMAL_FAN_SPEED" "$CHART_COLOR_GREEN" "$CHART_WIDTH"
 
-    # printf -v writes straight into the variable rather than through a forked subshell, the same
-    # reason SEPARATOR above is built the same way
-    BAR=""
-    if ((BAR_LENGTH > 0)); then
-      printf -v BAR '%*s' "$BAR_LENGTH" ''
-      BAR=${BAR// /█}
-    fi
-    printf -v EMPTY '%*s' "$EMPTY_LENGTH" ''
+    local INDEX SAMPLE_CPU_TEMPERATURE SAMPLE_FAN_SPEED COLOR
+    for ((INDEX = 1; INDEX < SAMPLE_COUNT; INDEX++)); do
+      # Rounded to the nearest degree, half up : the last index lands exactly on the threshold
+      SAMPLE_CPU_TEMPERATURE=$((CPU_TEMPERATURE_THRESHOLD_TO_START_LINE_INTERPOLATION + (2 * INDEX * TEMPERATURE_RANGE + SAMPLE_COUNT - 1) / (2 * (SAMPLE_COUNT - 1))))
+      SAMPLE_FAN_SPEED=$(compute_interpolated_fan_speed "$SAMPLE_CPU_TEMPERATURE")
 
-    printf "%4d°C | %3d%% | %s%s%s%s|\n" "$SAMPLE_CPU_TEMPERATURE" "$SAMPLE_FAN_SPEED" "$COLOR" "$BAR" "$EMPTY" "$COLOR_RESET"
-  done
+      if ((SAMPLE_CPU_TEMPERATURE < GREEN_CEILING)); then
+        COLOR=$CHART_COLOR_GREEN
+      elif ((SAMPLE_CPU_TEMPERATURE < YELLOW_CEILING)); then
+        COLOR=$CHART_COLOR_YELLOW
+      else
+        COLOR=$CHART_COLOR_RED
+      fi
+
+      print_fan_speed_chart_row " " "$SAMPLE_CPU_TEMPERATURE" "$SAMPLE_FAN_SPEED" "$COLOR" "$CHART_WIDTH"
+    done
+  else
+    print_fan_speed_chart_row "≤" "$CPU_TEMPERATURE_THRESHOLD" "$DECIMAL_FAN_SPEED" "$CHART_COLOR_GREEN" "$CHART_WIDTH"
+  fi
+
+  printf ">%4d°C | %4s | %s%s%s\n" "$CPU_TEMPERATURE_THRESHOLD" "Dell" "$CHART_COLOR_RED" "$DELL_DEFAULT_LABEL" "$CHART_COLOR_RESET"
   echo
+}
+
+# One row of print_fan_speed_chart() : a temperature, the fan speed applied at it, and a bar that long.
+# Usage : print_fan_speed_chart_row "$ONE_CHARACTER_PREFIX" "$TEMPERATURE" "$DECIMAL_FAN_SPEED" "$COLOR" "$CHART_WIDTH"
+function print_fan_speed_chart_row() {
+  local -r PREFIX="$1"
+  local -r TEMPERATURE="$2"
+  local -r SPEED="$3"
+  local -r COLOR="$4"
+  local -r CHART_WIDTH="$5"
+  local -r CHART_COLOR_RESET=$'\e[0m'
+  local -r BAR_LENGTH=$((SPEED * CHART_WIDTH / 100))
+
+  # printf -v writes straight into the variable rather than through a forked subshell
+  local BAR="" EMPTY
+  if ((BAR_LENGTH > 0)); then
+    printf -v BAR '%*s' "$BAR_LENGTH" ''
+    BAR=${BAR// /█}
+  fi
+  printf -v EMPTY '%*s' $((CHART_WIDTH - BAR_LENGTH)) ''
+
+  printf "%s%4d°C | %3d%% | %s%s%s%s|\n" "$PREFIX" "$TEMPERATURE" "$SPEED" "$COLOR" "$BAR" "$EMPTY" "$CHART_COLOR_RESET"
 }
 
 # Join the given items into an enumeration : "CPU 1", "CPU 1 and CPU 2", "CPU 1, CPU 2 and CPU 3"...
