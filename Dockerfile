@@ -57,11 +57,15 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # outright and because it is named, not because somebody's recommends still supplies it
 # The upgrade brings every package the base image carries up to what the archive serves today. Canonical
 # republishes the base image every few weeks, and the archive takes fixes every day : without it an image
-# built between two base images ships whatever the older one froze. It only ever upgrades, it installs
-# nothing new and removes nothing, so the four packages named below stay the whole of what is added. Non
-# interactive, so that a package asking a configuration question takes its default instead of failing
+# built between two base images ships whatever the older one froze. A full upgrade and not a plain one :
+# a plain upgrade keeps back any package whose new version needs a package the image does not have yet,
+# so a fix that came with a new dependency would never reach the image. Installing that dependency is
+# what the full upgrade adds, without its recommends for the same reason as the install. Non
+# interactive, so that a package asking a configuration question takes its default instead of failing.
+# .github/workflows/nightly_release.yml simulates this exact command to tell whether a rebuild would
+# change anything, so the two are changed together
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+ && DEBIAN_FRONTEND=noninteractive apt-get full-upgrade --no-install-recommends -y \
  && apt-get install --no-install-recommends ipmitool lm-sensors perl libio-socket-ssl-perl -y \
  && rm -rf /var/lib/apt/lists/*
 
