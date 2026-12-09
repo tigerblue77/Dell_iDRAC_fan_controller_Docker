@@ -149,7 +149,7 @@ jobs:
       # tests/cases/13_workflow_lint_gate.sh fails on one that gives none. There
       # are two : the workflow_run trigger of test-results.yml, whose
       # justification that case pins, and softprops/action-gh-release in the
-      # release build, tracked in #535. "--format github" turns each finding
+      # release build. "--format github" turns each finding
       # into an annotation on the line it is about
       - name: Run zizmor
         run: |

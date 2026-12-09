@@ -453,12 +453,10 @@ jobs:
       # also not only creating a release. It finds the release already there for
       # the tag, drafts included, and updates it in place, which is how a note
       # drafted by hand ahead of the tag ends up above the generated changelog,
-      # and "gh release create" does not look for a draft or fold into one.
-      # Replacing it has requirements of its own, written down in #535 : this
-      # gate stays in front of it, and it can only be tried on a tag
+      # and "gh release create" does not look for a draft or fold into one
       - name: Generate release note
         if: steps.release_note.outputs.value == 'true'
-        uses: softprops/action-gh-release@v3 # zizmor: ignore[superfluous-actions] it folds into a draft of the tag, which gh release create does not, see #535
+        uses: softprops/action-gh-release@v3 # zizmor: ignore[superfluous-actions] it folds into a draft of the tag, which gh release create does not
         with:
           generate_release_notes: true
 
