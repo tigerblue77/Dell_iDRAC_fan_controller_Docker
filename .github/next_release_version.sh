@@ -15,17 +15,35 @@
 # that is not exactly "v<digits>.<digits>" is ignored, which is the same shape
 # "Docker image CI" fires on.
 #
+# With --highest, prints that highest tag itself instead : the release the
+# next one would follow, which the nightly release checks is published before
+# it follows it.
+#
 # Exit 0 : the version is printed.
 # Exit 1 : no version tag on stdin, so there is nothing to follow.
+# Exit 2 : called wrong.
 #
-# Usage : git tag --list | .github/next_release_version.sh
+# Usage : git tag --list | .github/next_release_version.sh [--highest]
 
 set -euo pipefail
+
+case "${1:-}" in
+  "" | --highest) ;;
+  *)
+    echo "Usage : git tag --list | $0 [--highest]" >&2
+    exit 2
+    ;;
+esac
 
 HIGHEST="$(grep -E '^v[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
 if [ -z "$HIGHEST" ]; then
   echo "No v<major>.<minor> tag to follow" >&2
   exit 1
+fi
+
+if [ "${1:-}" = --highest ]; then
+  echo "$HIGHEST"
+  exit 0
 fi
 
 MAJOR="${HIGHEST#v}"

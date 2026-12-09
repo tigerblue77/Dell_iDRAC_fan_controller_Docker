@@ -59,6 +59,37 @@ function test_the_next_release_refuses_to_invent_a_first_version() {
   assert_equals "1" "$EXIT_CODE"
 }
 
+function test_the_highest_version_is_the_one_the_next_release_would_follow() {
+  if ! nightly_release_can_be_read; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # What the nightly release checks is published before following it : a
+  # version tagged by hand and still building is a release in progress, and
+  # following the one below it would tag a second version of the same source
+  local OUTPUT
+  OUTPUT=$(printf 'v1.9\nv1.109\nv1.19\n' | "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --highest)
+
+  assert_equals "v1.109" "$OUTPUT"
+}
+
+function test_the_nightly_release_checks_the_image_of_the_highest_version_and_not_latest() {
+  if ! nightly_release_can_be_read; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # "latest" stays on the previous version until the new one is published, so
+  # reading it while a release builds finds it out of date and releases again
+  local WORKFLOW
+  WORKFLOW=$(< "$REPO_ROOT/$NIGHTLY_WORKFLOW")
+
+  assert_not_contains "$WORKFLOW" ':latest"'
+  assert_contains "$WORKFLOW" "next_release_version.sh --highest"
+  assert_contains "$WORKFLOW" "if: steps.highest.outputs.published == 'true'"
+}
+
 function test_the_nightly_release_starts_a_workflow_that_accepts_it() {
   if ! nightly_release_can_be_read; then
     skip_test "no .github next to the scripts"

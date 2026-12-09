@@ -6,9 +6,9 @@ name: Nightly release
 # Ubuntu keeps publishing fixes, into its packages every day and into the
 # ubuntu:latest base image less often, and nothing rebuilds the published image
 # between two releases : "Docker image CI" only runs on a version tag. Once a
-# night this workflow asks the published "latest" image two questions, whether
-# the base it was built on has moved and whether any package inside it has an
-# update, and when either answer is yes it releases the next minor version from
+# night this workflow asks the image of the highest version tag two questions,
+# whether the base it was built on has moved and whether any package inside it
+# has an update, and when either answer is yes it releases the next minor version from
 # master : a version tag, a GitHub release listing what changed underneath, and
 # the image on Docker Hub and GHCR, all three through "Docker image CI".
 #
@@ -22,6 +22,13 @@ name: Nightly release
 #
 # Once a night at most, by construction : one scheduled run per day, and a
 # second run on the same night finds the image it released already current.
+#
+# A version tagged and not published yet, by hand or by a previous run, is a
+# release in progress : this workflow then releases nothing. Asking the image
+# of an older version instead would find it out of date and tag one more
+# version of the same source behind it. Should that release have failed rather
+# than be running, nothing is released here either until its image exists :
+# re-firing it from the Actions tab is the repair, not a new number
 #
 # /!\ Like every scheduled workflow, this one only runs once it is on the
 # default branch. GitHub also disables scheduled workflows in a public
@@ -68,12 +75,15 @@ jobs:
       base-image: ${{ steps.base.outputs.image }}
       base-digest: ${{ steps.base.outputs.digest }}
       published-base-digest: ${{ steps.compare.outputs.published }}
-      published-version: ${{ steps.compare.outputs.version }}
+      published-version: ${{ steps.highest.outputs.tag }}
+      highest-tag: ${{ steps.highest.outputs.tag }}
       packages: ${{ steps.packages.outputs.list }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # The version tags, the highest of which is the release to check
+          fetch-depth: 0
           # Nothing below reaches the remote through git, the registries are
           # reached with their own login
           persist-credentials: false
@@ -149,31 +159,54 @@ jobs:
           echo "::error::Could not resolve the digest of $BASE_IMAGE"
           exit 1
 
+      # The highest version tag in git, published or not, is the one the next
+      # release would follow. Its image is what gets checked, and when it has
+      # none yet that release is still on its way, or failed : either way
+      # tagging another version is not the answer.
       # The name reaches the script through its environment rather than being
       # written into it as an expression, here and in the steps below, so that
       # what a previous step produced is only ever data to the shell
-      - name: Read the base and the version of the published image
-        id: compare
+      - name: Find the highest version and whether it is published
+        id: highest
         env:
           IMAGE_NAME: ${{ steps.image-name.outputs.value }}
         run: |
           set -euo pipefail
+          TAG="$(git tag --list | .github/next_release_version.sh --highest)"
+          ERRORS="$RUNNER_TEMP/imagetools-error.txt"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "ghcr.io/$IMAGE_NAME:$TAG" --format '{{json .Manifest}}' > /dev/null 2> "$ERRORS"; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif grep -qiE 'not found|manifest unknown|name unknown' "$ERRORS"; then
+            echo "::notice::$TAG is tagged and not published yet, a release is in progress or failed. Nothing to release tonight"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            # Credentials, rate limit, outage : not an answer to "is it
+            # published ?", and guessing either way would be wrong
+            echo "::error::Could not read ghcr.io/$IMAGE_NAME:$TAG, giving up rather than guessing"
+            cat "$ERRORS"
+            exit 1
+          fi
+
+      - name: Read the base the published image was built on
+        id: compare
+        if: steps.highest.outputs.published == 'true'
+        env:
+          IMAGE_NAME: ${{ steps.image-name.outputs.value }}
+          TAG: ${{ steps.highest.outputs.tag }}
+        run: |
+          set -euo pipefail
           # Read from GHCR rather than Docker Hub : anonymous Docker Hub
           # requests are rate limited per IP, and the runners share theirs.
-          # "Docker image CI" records the base digest and the version as labels,
-          # which is what makes this comparison possible without keeping state
-          # anywhere else
-          IMAGE="ghcr.io/$IMAGE_NAME:latest"
+          # "Docker image CI" records the base digest as a label, which is what
+          # makes this comparison possible without keeping state anywhere else
+          IMAGE="ghcr.io/$IMAGE_NAME:$TAG"
           ERRORS="$RUNNER_TEMP/imagetools-error.txt"
 
           if CONFIG="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' 2>"$ERRORS")"; then
             PUBLISHED="$(printf '%s' "$CONFIG" \
               | jq -r 'if has("config") then [.] else [.[]] end
                        | map(.config.Labels["org.opencontainers.image.base.digest"] // empty)
-                       | first // ""')"
-            VERSION="$(printf '%s' "$CONFIG" \
-              | jq -r 'if has("config") then [.] else [.[]] end
-                       | map(.config.Labels["org.opencontainers.image.version"] // empty)
                        | first // ""')"
           else
             # Credentials, rate limit, registry outage, or nothing published at
@@ -186,7 +219,6 @@ jobs:
             exit 1
           fi
           echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # Asked of the image users actually pull, not of a fresh build : the
       # question is whether what they run is behind. Every package is covered,
@@ -196,11 +228,13 @@ jobs:
       # picked up by the next release either way
       - name: List the packages of the published image that have an update
         id: packages
+        if: steps.highest.outputs.published == 'true'
         env:
           IMAGE_NAME: ${{ steps.image-name.outputs.value }}
+          TAG: ${{ steps.highest.outputs.tag }}
         run: |
           set -euo pipefail
-          IMAGE="ghcr.io/$IMAGE_NAME:latest"
+          IMAGE="ghcr.io/$IMAGE_NAME:$TAG"
           LISTING="$RUNNER_TEMP/upgradable.txt"
           # The image drops its package lists, so they are fetched again first.
           # A failure here fails the run for the same reason as above : an
@@ -230,12 +264,18 @@ jobs:
         env:
           BASE_IMAGE: ${{ steps.base.outputs.image }}
           CURRENT: ${{ steps.base.outputs.digest }}
+          IS_PUBLISHED: ${{ steps.highest.outputs.published }}
           PUBLISHED: ${{ steps.compare.outputs.published }}
-          VERSION: ${{ steps.compare.outputs.version }}
+          VERSION: ${{ steps.highest.outputs.tag }}
           COUNT: ${{ steps.packages.outputs.count }}
           PACKAGES: ${{ steps.packages.outputs.list }}
         run: |
           set -euo pipefail
+          if [ "$IS_PUBLISHED" != true ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "\`$VERSION\` is tagged and has no image yet : a release is in progress or failed, nothing to do tonight." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           RELEASE=false
           if [ "$PUBLISHED" != "$CURRENT" ] || [ "$COUNT" -gt 0 ]; then
             RELEASE=true
@@ -249,7 +289,7 @@ jobs:
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
 
           {
-            echo "Published \`latest\` : \`${VERSION:-unrecorded version}\`"
+            echo "Highest published version : \`$VERSION\`"
             echo
             echo "| | Digest of \`$BASE_IMAGE\` |"
             echo "|---|---|"
@@ -301,11 +341,24 @@ jobs:
       - name: Run the test suite
         run: ./tests/run_tests.sh --summary "$GITHUB_STEP_SUMMARY"
 
+      # Read from the remote and not from the checkout : the suite above takes
+      # a while, and a version tagged by hand meanwhile is a release this run
+      # must not follow with one more. The repository is public, so the read
+      # needs no credential
       - name: Work out the next version
         id: version
+        env:
+          CHECKED_TAG: ${{ needs.check.outputs.highest-tag }}
         run: |
           set -euo pipefail
-          VERSION="$(git tag --list | .github/next_release_version.sh)"
+          TAGS="$(git ls-remote --tags --refs origin | sed 's|.*refs/tags/||')"
+          HIGHEST="$(printf '%s\n' "$TAGS" | .github/next_release_version.sh --highest)"
+          if [ "$HIGHEST" != "$CHECKED_TAG" ]; then
+            echo "::notice::$HIGHEST was tagged since $CHECKED_TAG was checked, leaving the release to it"
+            echo "value=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          VERSION="$(printf '%s\n' "$TAGS" | .github/next_release_version.sh)"
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
 
       # A draft, written before "Docker image CI" runs : its release note step
@@ -313,6 +366,7 @@ jobs:
       # it generates below it, then publishes it. That is the path a note
       # drafted by hand takes, see .github/release_note_already_exists.sh
       - name: Tag it, draft its release note and start its release
+        if: steps.version.outputs.value != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.value }}
