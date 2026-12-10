@@ -222,8 +222,12 @@ jobs:
 
       # Asked of the image users actually pull, not of a fresh build : the
       # question is whether what they run is behind. Every package is covered,
-      # the base image's own included, and the answer is what apt would install
-      # today. Only amd64 is asked : both architectures are built from the same
+      # the base image's own included, and the answer is what the Dockerfile's
+      # own full upgrade would install today : a package it would keep back,
+      # such as an update Ubuntu is still phasing in, is not an update a rebuild
+      # brings, see .github/list_package_upgrades.sh. The command is the
+      # Dockerfile's, flags included, and the two are changed together.
+      # Only amd64 is asked : both architectures are built from the same
       # archive on the same night, and an update published for one alone is
       # picked up by the next release either way
       - name: List the packages of the published image that have an update
@@ -235,19 +239,13 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/$IMAGE_NAME:$TAG"
-          LISTING="$RUNNER_TEMP/upgradable.txt"
+          LISTING="$RUNNER_TEMP/upgrade-simulation.txt"
           # The image drops its package lists, so they are fetched again first.
           # A failure here fails the run for the same reason as above : an
           # archive that does not answer is not an image with nothing to update
           docker run --rm --pull always --platform linux/amd64 --entrypoint /bin/sh "$IMAGE" \
-            -c 'apt-get update -qq > /dev/null && apt list --upgradable 2> /dev/null' > "$LISTING"
-          # "name/suite new-version arch [upgradable from: old-version]", after
-          # a "Listing..." header that carries no "/"
-          PACKAGES="$(awk -F '[ /]' '/\[upgradable from: / {
-              old = $NF
-              sub(/\]$/, "", old)
-              printf "| `%s` | `%s` | `%s` |\n", $1, old, $3
-            }' "$LISTING")"
+            -c 'apt-get update -qq > /dev/null && apt-get full-upgrade --no-install-recommends --simulate' > "$LISTING"
+          PACKAGES="$(.github/list_package_upgrades.sh < "$LISTING")"
           COUNT=0
           if [ -n "$PACKAGES" ]; then
             COUNT="$(printf '%s\n' "$PACKAGES" | wc -l)"

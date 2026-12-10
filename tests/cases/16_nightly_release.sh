@@ -125,5 +125,70 @@ function test_the_image_upgrades_every_package_it_is_built_on() {
   local RUN_INSTRUCTION
   RUN_INSTRUCTION=$(awk '/^RUN apt-get update/ { in_run = 1 } in_run { print } in_run && !/\\$/ { exit }' "$REPO_ROOT/Dockerfile")
 
-  assert_contains "$RUN_INSTRUCTION" "apt-get upgrade -y"
+  assert_contains "$RUN_INSTRUCTION" "apt-get full-upgrade --no-install-recommends -y"
+}
+
+# What "apt-get full-upgrade --simulate" prints on an Ubuntu image, trimmed :
+# two packages to upgrade, one offered by two suites, one kept back, one
+# installed for the first time as a new dependency, and the "Conf" lines
+readonly NIGHTLY_UPGRADE_SIMULATION='Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+  libkept1
+The following packages will be upgraded:
+  tar util-linux
+The following NEW packages will be installed:
+  libnew2
+2 upgraded, 1 newly installed, 0 to remove and 1 not upgraded.
+Inst libnew2 (2.0-1 Ubuntu:24.04/noble-updates [amd64])
+Inst tar [1.35+dfsg-3ubuntu0.4] (1.35+dfsg-3ubuntu0.5 Ubuntu:24.04/noble-security [amd64])
+Inst util-linux [2.39.3-9ubuntu6.6] (2.39.3-9ubuntu6.7 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])
+Conf tar (1.35+dfsg-3ubuntu0.5 Ubuntu:24.04/noble-security [amd64])
+Conf util-linux (2.39.3-9ubuntu6.7 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])'
+
+function test_the_nightly_release_lists_what_the_upgrade_would_install() {
+  if [ ! -x "$REPO_ROOT/.github/list_package_upgrades.sh" ]; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  local OUTPUT
+  OUTPUT=$(printf '%s\n' "$NIGHTLY_UPGRADE_SIMULATION" | "$REPO_ROOT/.github/list_package_upgrades.sh")
+
+  assert_equals '| `tar` | `1.35+dfsg-3ubuntu0.4` | `1.35+dfsg-3ubuntu0.5` |
+| `util-linux` | `2.39.3-9ubuntu6.6` | `2.39.3-9ubuntu6.7` |' "$OUTPUT"
+}
+
+function test_a_package_the_upgrade_keeps_back_is_not_an_update() {
+  if [ ! -x "$REPO_ROOT/.github/list_package_upgrades.sh" ]; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # The Dockerfile's upgrade does not install it, an update Ubuntu is still
+  # phasing in above all, so a rebuild would not change it : counting it would
+  # release a new version every night with the same packages inside
+  local OUTPUT
+  OUTPUT=$(printf '%s\n' "$NIGHTLY_UPGRADE_SIMULATION" | "$REPO_ROOT/.github/list_package_upgrades.sh")
+  assert_not_contains "$OUTPUT" "libkept1"
+
+  local WORKFLOW
+  WORKFLOW=$(< "$REPO_ROOT/$NIGHTLY_WORKFLOW")
+  # The very command the Dockerfile runs, so that the two cannot disagree
+  assert_contains "$WORKFLOW" "apt-get full-upgrade --no-install-recommends --simulate"
+  assert_not_contains "$WORKFLOW" "apt list --upgradable"
+}
+
+function test_nothing_to_upgrade_lists_nothing() {
+  if [ ! -x "$REPO_ROOT/.github/list_package_upgrades.sh" ]; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  local OUTPUT
+  OUTPUT=$(printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n' | "$REPO_ROOT/.github/list_package_upgrades.sh")
+
+  assert_empty "$OUTPUT"
 }

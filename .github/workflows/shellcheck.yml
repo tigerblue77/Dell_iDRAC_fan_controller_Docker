@@ -142,6 +142,7 @@ jobs:
             .github/reconcile_latest_tag.sh \
             .github/release_note_already_exists.sh \
             .github/next_release_version.sh \
+            .github/list_package_upgrades.sh \
             .github/check_sign_off.sh \
             .claude/hooks/session-start.sh
 
