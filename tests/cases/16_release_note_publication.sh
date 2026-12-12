@@ -300,3 +300,51 @@ function test_the_release_note_step_runs_only_when_that_lookup_says_so() {
     fail "$RELEASE_NOTE_SCRIPT is run as a command by the workflow, it has to be executable"
   fi
 }
+
+function test_the_release_note_keeps_a_drafted_note_above_the_changelog() {
+  if [ ! -f "$REPO_ROOT/$RELEASE_NOTE_WORKFLOW" ]; then
+    skip_test "no .github/workflows next to the scripts"
+    return 0
+  fi
+
+  # Without it the action replaces the draft's body with the generated notes :
+  # v1.111 and v1.112 lost the package table the nightly release had drafted
+  local -r WRITING_STEP="$(release_workflow_step "Generate release note")"
+  assert_contains "$WRITING_STEP" "append_body: true"
+}
+
+function test_the_release_note_changelog_starts_at_the_version_just_below() {
+  if [ ! -f "$REPO_ROOT/$RELEASE_NOTE_WORKFLOW" ]; then
+    skip_test "no .github/workflows next to the scripts"
+    return 0
+  fi
+
+  # Left to GitHub, a version on the same commit as the one below it is
+  # skipped, and the note repeats what that version already announced. The id
+  # is compared and not only searched for : one that names no step is an empty
+  # previous_tag, which is GitHub choosing again, on a green run
+  local -r FINDING_STEP="$(release_workflow_step "Find the version this release follows")"
+  local -r WRITING_STEP="$(release_workflow_step "Generate release note")"
+  local -r DECLARED_ID="$(declared_step_id "$FINDING_STEP")"
+
+  assert_not_empty "$DECLARED_ID" || return 1
+  assert_contains "$FINDING_STEP" '.github/next_release_version.sh --previous "$GITHUB_REF_NAME"'
+  assert_contains "$FINDING_STEP" "if: steps.release_note.outputs.value == 'true'" \
+    "it runs exactly when the note is written"
+  assert_contains "$WRITING_STEP" "previous_tag: \${{ steps.$DECLARED_ID.outputs.tag }}"
+}
+
+function test_a_release_takes_githubs_latest_only_as_the_highest_published_version() {
+  if [ ! -f "$REPO_ROOT/$RELEASE_NOTE_WORKFLOW" ]; then
+    skip_test "no .github/workflows next to the scripts"
+    return 0
+  fi
+
+  # GitHub makes every newly published release its "Latest" otherwise, and
+  # re-firing the build of v1.95 moved the badge off v1.112
+  local -r WRITING_STEP="$(release_workflow_step "Generate release note")"
+  local -r DECIDING_STEP="$(release_workflow_step "Check whether a higher version is already published")"
+
+  assert_equals "highest_version" "$(declared_step_id "$DECIDING_STEP")" || return 1
+  assert_contains "$WRITING_STEP" 'make_latest: ${{ steps.highest_version.outputs.value }}'
+}
