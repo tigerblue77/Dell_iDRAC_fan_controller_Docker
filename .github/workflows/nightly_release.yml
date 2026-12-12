@@ -8,9 +8,18 @@ name: Nightly release
 # between two releases : "Docker image CI" only runs on a version tag. Once a
 # night this workflow asks the image of the highest version tag two questions,
 # whether the base it was built on has moved and whether any package inside it
-# has an update, and when either answer is yes it releases the next minor version from
-# master : a version tag, a GitHub release listing what changed underneath, and
-# the image on Docker Hub and GHCR, all three through "Docker image CI".
+# has a security update, and when either answer is yes it releases the next
+# minor version from master : a version tag, a GitHub release listing what
+# changed underneath, and the image on Docker Hub and GHCR, all three through
+# "Docker image CI".
+#
+# Security updates only, and not every update : Ubuntu publishes bug fixes to
+# its "-updates" suite most days, and releasing for each of them made a version
+# a day, each one a notification to whoever watches the repository and a
+# restart for whoever updates the container automatically, for fixes nobody
+# was waiting on. Those are not lost : the Dockerfile upgrades every package,
+# so they ride along with the next release, whatever starts it, and its note
+# lists them beside the security update that did.
 #
 # A whole release and not a republished "latest" : a user pinned to a version
 # tag gets the fixes too, by moving to the next one, and every image that is
@@ -37,12 +46,15 @@ name: Nightly release
 
 on:
   schedule:
-    # 00:00 UTC, so 01:00 in Paris in winter and 02:00 in summer : cron is UTC
+    # 02:17 UTC, so 03:17 in Paris in winter and 04:17 in summer : cron is UTC
     # here and does not follow daylight saving. The small hours locally either
     # way, and a failure lands in the morning's notifications.
-    # GitHub runs the queue late when it is loaded, and the load peaks on the
-    # hour ; a nightly release does not care whether it starts at 00:00 or 00:30
-    - cron: "0 0 * * *"
+    # Not on the hour : GitHub delays scheduled runs when it is loaded, the
+    # start of every hour above all, and its documentation advises another
+    # minute. Scheduled at 00:00, the first three nights started between 12:15
+    # and 13:06 UTC. Off the hour is no guarantee either, a nightly release does
+    # not care when in the day it starts, only that it does
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -227,6 +239,8 @@ jobs:
       # such as an update Ubuntu is still phasing in, is not an update a rebuild
       # brings, see .github/list_package_upgrades.sh. The command is the
       # Dockerfile's, flags included, and the two are changed together.
+      # Every update is listed, for the run summary and the release note, and
+      # only the security ones are counted, for the decision
       # Only amd64 is asked : both architectures are built from the same
       # archive on the same night, and an update published for one alone is
       # picked up by the next release either way
@@ -246,11 +260,17 @@ jobs:
           docker run --rm --pull always --platform linux/amd64 --entrypoint /bin/sh "$IMAGE" \
             -c 'apt-get update -qq > /dev/null && apt-get full-upgrade --no-install-recommends --simulate' > "$LISTING"
           PACKAGES="$(.github/list_package_upgrades.sh < "$LISTING")"
+          SECURITY_PACKAGES="$(.github/list_package_upgrades.sh --security-only < "$LISTING")"
           COUNT=0
           if [ -n "$PACKAGES" ]; then
             COUNT="$(printf '%s\n' "$PACKAGES" | wc -l)"
           fi
+          SECURITY_COUNT=0
+          if [ -n "$SECURITY_PACKAGES" ]; then
+            SECURITY_COUNT="$(printf '%s\n' "$SECURITY_PACKAGES" | wc -l)"
+          fi
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "security-count=$SECURITY_COUNT" >> "$GITHUB_OUTPUT"
           {
             echo "list<<END_OF_PACKAGE_LIST"
             printf '%s\n' "$PACKAGES"
@@ -266,6 +286,7 @@ jobs:
           PUBLISHED: ${{ steps.compare.outputs.published }}
           VERSION: ${{ steps.highest.outputs.tag }}
           COUNT: ${{ steps.packages.outputs.count }}
+          SECURITY_COUNT: ${{ steps.packages.outputs.security-count }}
           PACKAGES: ${{ steps.packages.outputs.list }}
         run: |
           set -euo pipefail
@@ -274,8 +295,10 @@ jobs:
             echo "\`$VERSION\` is tagged and has no image yet : a release is in progress or failed, nothing to do tonight." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # An update that is not a security one does not release on its own,
+          # see the header of this file
           RELEASE=false
-          if [ "$PUBLISHED" != "$CURRENT" ] || [ "$COUNT" -gt 0 ]; then
+          if [ "$PUBLISHED" != "$CURRENT" ] || [ "$SECURITY_COUNT" -gt 0 ]; then
             RELEASE=true
           fi
           if [ -z "$PUBLISHED" ]; then
@@ -294,11 +317,11 @@ jobs:
             echo "| Published image was built on | \`${PUBLISHED:-none recorded}\` |"
             echo "| Base image now points to | \`$CURRENT\` |"
             echo
-            echo "$COUNT package(s) with an update in the published image."
+            echo "$COUNT package(s) with an update in the published image, $SECURITY_COUNT of them a security update."
             if [ "$COUNT" -gt 0 ]; then
               echo
-              echo "| Package | Published | Available |"
-              echo "|---|---|---|"
+              echo "| Package | Published | Available | Security |"
+              echo "|---|---|---|---|"
               printf '%s\n' "$PACKAGES"
             fi
             echo
@@ -385,8 +408,8 @@ jobs:
             fi
             if [ -n "$PACKAGES" ]; then
               echo
-              echo "| Package | Was | Now |"
-              echo "|---|---|---|"
+              echo "| Package | Was | Now | Security |"
+              echo "|---|---|---|---|"
               printf '%s\n' "$PACKAGES"
             fi
           } > "$BODY_FILE"

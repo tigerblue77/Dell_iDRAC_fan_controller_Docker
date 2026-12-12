@@ -129,8 +129,9 @@ function test_the_image_upgrades_every_package_it_is_built_on() {
 }
 
 # What "apt-get full-upgrade --simulate" prints on an Ubuntu image, trimmed :
-# two packages to upgrade, one offered by two suites, one kept back, one
-# installed for the first time as a new dependency, and the "Conf" lines
+# three packages to upgrade, one from the security suite alone, one offered by
+# two suites, one bug fix from "-updates" alone, one kept back, one installed
+# for the first time as a new dependency, and the "Conf" lines
 readonly NIGHTLY_UPGRADE_SIMULATION='Reading package lists...
 Building dependency tree...
 Reading state information...
@@ -138,13 +139,15 @@ Calculating upgrade...
 The following packages have been kept back:
   libkept1
 The following packages will be upgraded:
-  tar util-linux
+  gpgv tar util-linux
 The following NEW packages will be installed:
   libnew2
-2 upgraded, 1 newly installed, 0 to remove and 1 not upgraded.
+3 upgraded, 1 newly installed, 0 to remove and 1 not upgraded.
+Inst gpgv [2.4.4-2ubuntu17.2] (2.4.4-2ubuntu17.3 Ubuntu:24.04/noble-updates [amd64])
 Inst libnew2 (2.0-1 Ubuntu:24.04/noble-updates [amd64])
 Inst tar [1.35+dfsg-3ubuntu0.4] (1.35+dfsg-3ubuntu0.5 Ubuntu:24.04/noble-security [amd64])
 Inst util-linux [2.39.3-9ubuntu6.6] (2.39.3-9ubuntu6.7 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])
+Conf gpgv (2.4.4-2ubuntu17.3 Ubuntu:24.04/noble-updates [amd64])
 Conf tar (1.35+dfsg-3ubuntu0.5 Ubuntu:24.04/noble-security [amd64])
 Conf util-linux (2.39.3-9ubuntu6.7 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])'
 
@@ -157,8 +160,65 @@ function test_the_nightly_release_lists_what_the_upgrade_would_install() {
   local OUTPUT
   OUTPUT=$(printf '%s\n' "$NIGHTLY_UPGRADE_SIMULATION" | "$REPO_ROOT/.github/list_package_upgrades.sh")
 
-  assert_equals '| `tar` | `1.35+dfsg-3ubuntu0.4` | `1.35+dfsg-3ubuntu0.5` |
-| `util-linux` | `2.39.3-9ubuntu6.6` | `2.39.3-9ubuntu6.7` |' "$OUTPUT"
+  assert_equals '| `gpgv` | `2.4.4-2ubuntu17.2` | `2.4.4-2ubuntu17.3` | no |
+| `tar` | `1.35+dfsg-3ubuntu0.4` | `1.35+dfsg-3ubuntu0.5` | yes |
+| `util-linux` | `2.39.3-9ubuntu6.6` | `2.39.3-9ubuntu6.7` | yes |' "$OUTPUT"
+}
+
+function test_a_security_update_is_told_apart_from_a_bug_fix() {
+  if [ ! -x "$REPO_ROOT/.github/list_package_upgrades.sh" ]; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # The suites on the line are those carrying the new version : one from
+  # "-updates" alone is a bug fix, even with an older security fix of the same
+  # package sitting in "-security", and one copied to both is a security fix
+  local OUTPUT
+  OUTPUT=$(printf '%s\n' "$NIGHTLY_UPGRADE_SIMULATION" | "$REPO_ROOT/.github/list_package_upgrades.sh" --security-only)
+
+  assert_equals '| `tar` | `1.35+dfsg-3ubuntu0.4` | `1.35+dfsg-3ubuntu0.5` | yes |
+| `util-linux` | `2.39.3-9ubuntu6.6` | `2.39.3-9ubuntu6.7` | yes |' "$OUTPUT"
+
+  # A mistyped option is not "nothing to report", which would read as an
+  # image with no security update in it
+  local EXIT_CODE=0
+  printf '%s\n' "$NIGHTLY_UPGRADE_SIMULATION" | "$REPO_ROOT/.github/list_package_upgrades.sh" --security > /dev/null 2>&1 || EXIT_CODE=$?
+  assert_equals "2" "$EXIT_CODE"
+}
+
+function test_only_a_security_update_releases_on_its_own() {
+  if ! nightly_release_can_be_read; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # Releasing for every bug fix Ubuntu publishes made a version a day. The
+  # others ride along with the next release, so they are still listed, and only
+  # the security ones decide
+  local WORKFLOW
+  WORKFLOW=$(< "$REPO_ROOT/$NIGHTLY_WORKFLOW")
+
+  assert_contains "$WORKFLOW" 'list_package_upgrades.sh --security-only < "$LISTING"'
+  assert_contains "$WORKFLOW" 'if [ "$PUBLISHED" != "$CURRENT" ] || [ "$SECURITY_COUNT" -gt 0 ]; then'
+  assert_not_contains "$WORKFLOW" '[ "$COUNT" -gt 0 ]; then
+            RELEASE=true'
+}
+
+function test_the_nightly_release_is_not_scheduled_on_the_hour() {
+  if ! nightly_release_can_be_read; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # GitHub delays scheduled runs at the start of every hour the most : at
+  # 00:00, the first three nights started more than twelve hours late
+  local MINUTE
+  MINUTE=$(awk '$1 == "-" && $2 == "cron:" { gsub(/"/, "", $3); print $3; exit }' "$REPO_ROOT/$NIGHTLY_WORKFLOW")
+  assert_not_empty "$MINUTE" || return 1
+
+  assert_not_equals "0" "$MINUTE"
+  assert_not_equals "00" "$MINUTE"
 }
 
 function test_a_package_the_upgrade_keeps_back_is_not_an_update() {
