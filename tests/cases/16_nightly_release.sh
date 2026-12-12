@@ -74,6 +74,48 @@ function test_the_highest_version_is_the_one_the_next_release_would_follow() {
   assert_equals "v1.109" "$OUTPUT"
 }
 
+function test_a_release_note_starts_at_the_version_just_below() {
+  if ! nightly_release_can_be_read; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # v1.111 and v1.112 point at the same commit, and GitHub skipped v1.111 when
+  # left to choose : v1.112 then announced again what v1.111 already had
+  local OUTPUT
+  OUTPUT=$(printf 'v1.110\nv1.111\nv1.112\nv1.9\n' | "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --previous v1.112)
+  assert_equals "v1.111" "$OUTPUT"
+
+  # By version and not as text, and ignoring what is not a version tag
+  OUTPUT=$(printf 'v1.9\nv1.10\nv1.100\nrelease-1\nv1.9.1\n' | "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --previous v1.10)
+  assert_equals "v1.9" "$OUTPUT"
+
+  # The tag the note is for does not have to be among the tags read
+  OUTPUT=$(printf 'v1.49\nv1.51\n' | "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --previous v1.50)
+  assert_equals "v1.49" "$OUTPUT"
+}
+
+function test_the_first_version_follows_nothing() {
+  if ! nightly_release_can_be_read; then
+    skip_test "no .github next to the scripts"
+    return 0
+  fi
+
+  # Exit 1 is what the release workflow reads as "start the changelog at the
+  # beginning", and exit 2 is a mistake it must not read that way
+  local EXIT_CODE=0
+  printf 'v1.0\n' | "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --previous v1.0 > /dev/null 2>&1 || EXIT_CODE=$?
+  assert_equals "1" "$EXIT_CODE"
+
+  EXIT_CODE=0
+  "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --previous latest < /dev/null > /dev/null 2>&1 || EXIT_CODE=$?
+  assert_equals "2" "$EXIT_CODE" "a tag that is not a version is called wrong"
+
+  EXIT_CODE=0
+  "$REPO_ROOT/$NIGHTLY_VERSION_SCRIPT" --previous < /dev/null > /dev/null 2>&1 || EXIT_CODE=$?
+  assert_equals "2" "$EXIT_CODE" "--previous needs the tag it is asked about"
+}
+
 function test_the_nightly_release_checks_the_image_of_the_highest_version_and_not_latest() {
   if ! nightly_release_can_be_read; then
     skip_test "no .github next to the scripts"

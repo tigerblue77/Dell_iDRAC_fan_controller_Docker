@@ -9,17 +9,18 @@
 #
 # Why it has to be asked at all :
 #
-# The action does not update a release note in place, it appends to it. A step
-# that only asks it to generate notes hands it no body of its own, so on a tag
-# that already has a release it re-sends the body already there ("body =
-# workflowBody || existingReleaseBody", src/github.ts) and then appends the notes
-# it has just generated to that ("body = `${body}\n\n${releaseNotes.data.body}`",
-# in prepareReleaseMutation). First run, nothing is there, and one copy comes
-# out. Second run, the copy the first one wrote is what gets appended to. v1.71
-# and v1.75 were each re-fired once, came out carrying their changelog twice,
-# and were repaired by hand. The "append_body" input is not what does this, and setting it
-# to false changes nothing : it only ever applies to a body the step supplies
-# itself.
+# The action does not update a release note in place, it appends to it. The
+# release step hands it no body of its own and sets "append_body", which is what
+# keeps a drafted note : on a tag that already has a release it then re-sends
+# the body already there ("body = workflowBody || existingReleaseBody",
+# src/github.ts) and appends the notes it has just generated to that ("body =
+# `${body}\n\n${releaseNotes.data.body}`", in prepareReleaseMutation). First
+# run, nothing is there, and one copy comes out. Second run, the copy the first
+# one wrote is what gets appended to. v1.71 and v1.75 were each re-fired once,
+# came out carrying their changelog twice, and were repaired by hand.
+# Without "append_body" the action now replaces the body it finds with the
+# generated notes instead, which would make a re-fire harmless and a drafted
+# note lost, and the drafted note is what the step keeps it for.
 #
 # Re-firing a release build is the documented recovery path for a build that died
 # before publishing, and what it is fired for is the image. The changelog of a

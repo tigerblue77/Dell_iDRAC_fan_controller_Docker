@@ -413,8 +413,8 @@ jobs:
       #
       # What re-firing a tag that ALREADY has a release costs is the part this
       # comment used to get wrong. It does not update the release in place : the
-      # action appends to it. Asked only to generate notes it is handed no body
-      # of its own, so it re-sends the body already there and appends the notes
+      # action appends to it. Told to keep the body already there, which the
+      # step below has to be for a drafted note to survive, it appends the notes
       # it generates to that, and every re-fire added one more copy of the
       # changelog - v1.71 carried two until it was repaired by hand - which
       # would eventually have
@@ -447,18 +447,54 @@ jobs:
             *) exit "$STATUS" ;;
           esac
 
+      # Where the changelog starts : the version tag just below this one. Left
+      # to GitHub it is the same tag, except when that tag points at the same
+      # commit, which is every nightly release of an unchanged source : v1.112
+      # then compared itself to v1.110 and announced again what v1.111 had.
+      # See .github/next_release_version.sh
+      - name: Find the version this release follows
+        id: previous_version
+        if: steps.release_note.outputs.value == 'true'
+        run: |
+          set -euo pipefail
+          STATUS=0
+          PREVIOUS="$(git tag --list | .github/next_release_version.sh --previous "$GITHUB_REF_NAME")" || STATUS=$?
+          case "$STATUS" in
+            0) ;;
+            # The very first version follows nothing, and GitHub then starts
+            # the changelog at the beginning of the history
+            1) PREVIOUS="" ;;
+            *) exit "$STATUS" ;;
+          esac
+          echo "tag=$PREVIOUS" >> "$GITHUB_OUTPUT"
+
       # zizmor's superfluous-actions audit suggests "gh release create" for this
       # action, and it is told to leave it alone on the line below : the audit
       # grades it informational and the action is not a risk in itself. It is
       # also not only creating a release. It finds the release already there for
       # the tag, drafts included, and updates it in place, which is how a note
-      # drafted by hand ahead of the tag ends up above the generated changelog,
-      # and "gh release create" does not look for a draft or fold into one
+      # drafted ahead of the tag, by hand or by the nightly release, ends up
+      # above the generated changelog, and "gh release create" does not look
+      # for a draft or fold into one.
+      #
+      # append_body is what keeps that draft's text. Without it the action
+      # replaces the body it finds with the generated notes, which is how v1.111
+      # and v1.112 lost the package table the nightly release had drafted : the
+      # action changed to that under the moving v3 tag, with no pull request to
+      # say so. With it and no body of the step's own, the body found is kept
+      # and the notes are appended below it.
+      #
+      # make_latest follows "latest" on the registries : GitHub otherwise
+      # makes every newly published release its "Latest", so re-firing the
+      # build of an older version, v1.95 for one, moved the badge off v1.112
       - name: Generate release note
         if: steps.release_note.outputs.value == 'true'
         uses: softprops/action-gh-release@v3 # zizmor: ignore[superfluous-actions] it folds into a draft of the tag, which gh release create does not
         with:
           generate_release_notes: true
+          previous_tag: ${{ steps.previous_version.outputs.tag }}
+          append_body: true
+          make_latest: ${{ steps.highest_version.outputs.value }}
 
       # After the release note, so that a registry hiccup here cannot withhold
       # the announcement of a version whose image did go out.
